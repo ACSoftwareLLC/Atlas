@@ -11,8 +11,10 @@ one-node "cluster"; distribution slots in behind interfaces from day one.
 - [MILESTONES.md](MILESTONES.md) — the working plan: 8 milestones, numbered
   steps (`X.Y`), dependency-ordered, exit criteria per milestone. Reference
   step numbers in commits, PRs, and doc comments (the codebase already does).
-- Status: milestone 1 (foundations) in progress — crates scaffolded, ADRs
-  1–5 accepted, workspace root manifest / toolchain pin / CI still pending.
+- Status: milestone 1 (foundations) not started — the repo is docs-only
+  (no `crates/`, no workspace manifest yet). ADRs 1–5 accepted (the five
+  foundational decisions); ADRs 6–9 accepted as pre-implementation
+  gap-fills from the 2026-08-24 design review.
 
 ## Authority on decisions
 
@@ -30,6 +32,17 @@ one-node "cluster"; distribution slots in behind interfaces from day one.
   data, leader-mirrored object bytes.
 - **ADR-0005:** no custom segment format; SQLite's file format is the
   on-disk format for managed tables.
+- **ADR-0006:** hybrid execution — pure managed-table queries pass through
+  to SQLite; queries touching file/object sources run in Atlas's executor;
+  engine-trait predicates are expressed in the `Value` vocabulary, never
+  SQL AST.
+- **ADR-0007:** partition Raft logs carry leader-resolved write batches
+  (constants for non-deterministic builtins, explicit rowids); snapshot
+  installs are log-position-fenced; follower checksums detect divergence.
+- **ADR-0008:** protocol completions — request correlation IDs, frame cap,
+  chunked multi-GB transfer; loopback default bind.
+- **ADR-0009:** the engine is authoritative for managed-table schema; the
+  catalog holds a reconciled projection; DDL applies engine-first.
 
 Accepted ADRs are never edited in substance — supersede, don't rewrite.
 
@@ -67,7 +80,7 @@ cargo deny check                # licenses + advisories
   enum, `Result<T>` alias, and `Error::code() -> (u16, u16)` returning a
   stable `(domain, subcode)` wire pair. Domains are per-crate:
   `0x0100` server, `0x0200` sql, `0x0300` storage, `0x0400` catalog,
-  `0x0500` objstore, `0x0600` dist. Subcodes are never renumbered once
+  `0x0500` objstore, `0x0600` dist, `0x0700` cli. Subcodes are never renumbered once
   shipped; the registry lives in `docs/error-codes.md` (to be created).
 - **Docs:** every module has `//!` docs and every public item/field a `///`
   comment, with markdown links to the governing ADR and milestone step

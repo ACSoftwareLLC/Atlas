@@ -47,9 +47,13 @@ Each serious alternative and the specific reason it lost (not just "worse").
 ## Index
 
 | ADR | Title | Status |
-|-----|-------|--------|
+| ----- | ------- | -------- |
 | [0001](0001-embed-sqlite-per-node-engine.md) | Embed SQLite as the per-node engine | Accepted |
 | [0002](0002-framed-binary-wire-protocol.md) | Framed binary client protocol | Accepted |
 | [0003](0003-consistency-model.md) | Consistency model | Accepted |
 | [0004](0004-raft-metadata-and-partition-replication.md) | Raft metadata + partition replication | Accepted |
 | [0005](0005-table-segment-format.md) | Table segment format (deferred) | Accepted |
+| [0006](0006-query-execution-boundary.md) | Query execution boundary — hybrid passthrough | Accepted |
+| [0007](0007-replication-determinism.md) | Replication determinism policy for partition Raft groups | Accepted |
+| [0008](0008-protocol-completions.md) | Protocol completions — correlation, frame limits, chunked transfer | Accepted |
+| [0009](0009-catalog-truth-and-ddl-atomicity.md) | Catalog source of truth and DDL atomicity | Accepted |

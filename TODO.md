@@ -16,13 +16,22 @@ Settled:
 - **Deployment:** Kubernetes (StatefulSets; kind/k3d for local dev and CI)
 - **v0.1 scope:** single binary running as a 1-node "cluster"; distribution behind interfaces from day one
 
-Still open:
+Decided — see [docs/adr/](docs/adr/README.md): engine = embedded SQLite
+(ADR-0001); protocol = framed binary, completed by ADR-0008 (correlation IDs,
+frame cap, chunked transfer); consistency = snapshot-isolated tables +
+linearizable metadata + immutable objects (ADR-0003); replication = Raft
+metadata + Raft-per-partition with an explicit determinism policy
+(ADR-0004 + ADR-0007); managed-table format = SQLite file per partition
+(ADR-0005); execution boundary = hybrid passthrough (ADR-0006); catalog
+truth = engine-authoritative projection (ADR-0009).
 
-- [ ] Per-node engine: embed SQLite via `rusqlite` (rqlite/dqlite pattern — maximal dialect fidelity, far less work, but objects stay separate) vs. custom storage engine (§2) — highest-leverage remaining decision
-- [ ] Client↔server protocol: framed binary, JSON over HTTP, or gRPC (pick whichever is easiest to evolve)
-- [ ] Consistency model (e.g. snapshot isolation; strong vs. eventual for object metadata)
-- [ ] Replication approach (Raft-replicated metadata + partition-level replication is the common shape)
-- [ ] Table segment format (custom, or Parquet/Arrow-based) — moot if embedding SQLite
+Still open (pre-implementation, each with a deadline):
+
+- [ ] Executor concurrency model: sync pull iterators vs. async `Stream` —
+      ADR before B9/2.9 fan-out (parallel scans 4.9 and exchange 7.1 must
+      not force an executor rewrite)
+- [ ] sqllogictest corpus subset + baseline pass-rate — pinned by end of
+      milestone 2; milestone-3 exit is ≥95% on the subset, per path
 
 ## 1. Project scaffolding
 
@@ -32,7 +41,7 @@ Still open:
 - [ ] Logging, error taxonomy, config file loading (ports, data dirs, replica sets)
 - [ ] Integration test harness: spin up N nodes on localhost, run queries against them
 
-## 2. Storage engine (single node) — skip/minimize if embedding SQLite (see §0)
+## 2. Storage engine (single node) — deferred: ADR-0001 embeds SQLite; custom-engine items below are the ADR-0001 revisit-trigger backlog (see [docs/adr/0005](docs/adr/0005-table-segment-format.md))
 
 - [ ] Row/page format: schema encoding, null handling, versioned record layout
 - [ ] Write-ahead log (WAL): append, fsync policy, replay/crash recovery

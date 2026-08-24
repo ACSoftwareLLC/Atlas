@@ -9,6 +9,12 @@ done.
 milestones 3–4 · TODO M3 → milestone 5 · TODO M4 → milestone 6 · TODO M5 →
 milestone 7 · §8 ops → milestone 8 · §9 → backlog.
 
+**Release cut (v0.1):** **v0.1 = milestones 1–5** — single-node Atlas with the
+full local dialect, files-as-tables, and the object store, feature-frozen at
+milestone-5 exit criteria. Distribution (milestones 6–7) is v0.2+; milestone-8
+hardening spans both. The differentiators ship inside v0.1 by design; a
+preview cut may be taken once milestone 4 lands.
+
 **Branch point:** step 1.1 (engine decision) gates milestone 2 — steps marked
 **(path A)** apply only to a custom storage engine, **(path B)** only to
 embedding SQLite via `rusqlite`. Do one path, not both.
@@ -17,17 +23,17 @@ embedding SQLite via `rusqlite`. Do one path, not both.
 
 ## Milestone 1 — Foundations & Decisions (§0, §1)
 
-- [ ] **1.1** Decide per-node engine: embed SQLite via `rusqlite` vs. custom
+- [x] **1.1** Decide per-node engine: embed SQLite via `rusqlite` vs. custom
       storage engine — the highest-leverage open decision; write ADR-0001 with
       the trade-off analysis (dialect fidelity vs. object/table unification)
-- [ ] **1.2** Decide client↔server protocol: framed binary vs. JSON-over-HTTP
+- [x] **1.2** Decide client↔server protocol: framed binary vs. JSON-over-HTTP
       vs. gRPC (ADR-0002); requirement: versioned from day one, easy to evolve
-- [ ] **1.3** Decide consistency model: snapshot isolation for tables; strong
+- [x] **1.3** Decide consistency model: snapshot isolation for tables; strong
       vs. eventual for object metadata (ADR-0003)
-- [ ] **1.4** Decide replication approach: Raft-replicated metadata +
+- [x] **1.4** Decide replication approach: Raft-replicated metadata +
       partition-level replication is the default shape — confirm or revise
-      (ADR-0004)
-- [ ] **1.5** Decide table segment format: custom vs. Parquet/Arrow-based
+      (ADR-0004, determinism policy in ADR-0007)
+- [x] **1.5** Decide table segment format: custom vs. Parquet/Arrow-based
       (ADR-0005; moot if 1.1 picks path B)
 - [ ] **1.6** Cargo workspace with crates: `atlas-server`, `atlas-storage`,
       `atlas-sql`, `atlas-catalog`, `atlas-dist`, `atlas-objstore`, `atlas-cli`,
@@ -69,7 +75,9 @@ the `atlas` CLI, durable across restart.
 - [ ] **2.4** **(path A)** Memtable + immutable segment files + flush pipeline
       (first cut; compaction comes later)
 - [ ] **2.5** **(path B)** `rusqlite` integration behind the engine trait:
-      connection lifecycle, pragmas, translation of internal ops to SQL
+      connection lifecycle, pragmas (WAL journal mode mandated — ADR-0003's
+      readers/writers-don't-block promise holds only under WAL), translation
+      of internal ops to SQL
 - [ ] **2.6** SQL lexer: keywords, identifiers with SQLite quoting (`"x"`,
       `[x]`, `` `x` ``), literals (string/numeric/blob `x'…'`), operators,
       comments
@@ -78,9 +86,13 @@ the `atlas` CLI, durable across restart.
 - [ ] **2.8** Expression evaluator: literals, column refs, comparisons,
       arithmetic, `AND`/`OR`/`NOT`, NULL three-valued logic
 - [ ] **2.9** Executor v0: sequential scan → filter → projection (iterator /
-      Volcano style)
+      Volcano style). The concurrency model (sync pull iterators vs. async
+      `Stream`) is decided and recorded as an ADR before B9 fan-out, so 4.9
+      parallel scans and 7.1 exchange never force an executor rewrite
 - [ ] **2.10** Catalog v0: databases → tables/columns in memory, persisted to
-      disk, survives restart
+      disk, survives restart. Per ADR-0009: the engine is authoritative for
+      managed-table schema; the catalog is a reconciled projection (engine-first
+      DDL ordering, startup reconciliation, crash-between-phases test)
 - [ ] **2.11** Wire protocol v1: versioned handshake, framed request/response
       (SQL text → column schema + rows | error code)
 - [ ] **2.12** `atlas-server`: TCP listener, per-connection session loop,
@@ -139,22 +151,33 @@ Full SQLite dialect on one node, conformance-tested.
 - [ ] **3.13** Transactions: `BEGIN` (`DEFERRED`/`IMMEDIATE`/`EXCLUSIVE`),
       `COMMIT`/`ROLLBACK`, savepoints, single-node snapshot isolation,
       interaction with autocommit
-- [ ] **3.14** Logical plan layer: plan node per operator; `EXPLAIN`
-      pretty-printer
-- [ ] **3.15** Basic rewrites: predicate pushdown, projection pruning,
-      constant folding, subquery unnesting (`IN`/`EXISTS` → semi/anti join)
-- [ ] **3.16** Optimizer v1 (rule-based): join ordering heuristics, index vs.
-      scan selection
-- [ ] **3.17** Physical plans: scan, filter, project, hash join, nested-loop
-      join, hash aggregate, sort (in-memory; external spill flagged later),
-      limit, values, CTE materialize-vs-inline
-- [ ] **3.18** Secondary indexes: storage + maintenance on DML; equality/range
-      index scans; planner usage; ties into the primary-key index from 2.x
+- [ ] **3.14** Logical plan layer for the **Atlas-executed path only** (any
+      query touching a file/object source — per ADR-0006 pure-table queries
+      pass through to SQLite and are never planned by Atlas): plan node per
+      operator; `EXPLAIN` pretty-printer (passthrough queries explain via
+      SQLite's own plan)
+- [ ] **3.15** Basic rewrites on that plan layer: predicate pushdown (into
+      file readers and the engine row-source), projection pruning, constant
+      folding, subquery unnesting (`IN`/`EXISTS` → semi/anti join)
+- [ ] **3.16** Optimizer v1 (rule-based, Atlas path): join ordering heuristics
+      for mixed queries; pure-table join ordering and index selection are
+      SQLite's job (per ADR-0006)
+- [ ] **3.17** Physical plans (Atlas path): scan, filter, project, hash join,
+      nested-loop join, hash aggregate, sort (in-memory; external spill
+      flagged later), limit, values, CTE materialize-vs-inline
+- [ ] **3.18** Secondary indexes via passthrough: `CREATE INDEX`/`DROP INDEX`
+      DDL forwarded to SQLite (indexes are SQLite's, per ADR-0006); Atlas-side
+      usage only through predicates pushed into the engine row-source — no
+      Atlas-maintained index machinery (the old path-A wording is dead)
 - [ ] **3.19** PRAGMA subset: `table_info`, `index_list`, `database_list`,
       `journal_mode`, `foreign_keys`, `busy_timeout`, `encoding`; unknown
       pragmas ignored like SQLite
 - [ ] **3.20** Conformance harness: sqllogictest `.test` runner in CI; corpus
-      subsets with a pass-rate ratchet; error-message spot checks
+      subsets with a pass-rate ratchet; error-message spot checks. Target is
+      pinned, not open-ended: curated corpus subset chosen and baseline
+      recorded by end of milestone 2; exit at ≥95% on the subset, reported
+      per execution path (passthrough vs. Atlas-executed, per ADR-0006);
+      known-divergences doc maintained from day one
 - [ ] **3.21** Result protocol richness: typed columns, NULL/BLOB/float
       encodings, error codes/subcodes, rows-affected, last-insert-id
 - [ ] **3.22** Container image: multi-stage build, distroless/non-root, data
@@ -172,6 +195,11 @@ corpus is chosen); single-node Atlas serving the full local dialect on kind.
 ## Milestone 4 — Files as Tables (TODO M2b; §5 file parts)
 
 `SELECT * FROM 'file.csv'` and external tables, streaming and parallel.
+
+Sequencing note: the CSV/JSONL core (4.1–4.3 and the ad-hoc-file part of
+4.6) has no dependency on milestone 3 and may be interleaved with it — the
+differentiator lands earlier and milestone 3's conformance grind runs behind
+it.
 
 - [ ] **4.1** File-reader abstraction: `open(source) → (schema, row stream)`;
       format registry
@@ -233,7 +261,11 @@ ingestion.
       `content_type(obj)`, `size(obj)`, metadata access
 - [ ] **5.11** Querying compressed objects: `read_text` transparently streams
       through 5.8; external tables over bucket paths (composes with
-      milestone 4)
+      milestone 4). Storage-intent policy: objects meant for external-table
+      query (Parquet/CSV/JSONL) are stored uncompressed or in a seekable
+      codec; opaque zstd/gzip blobs are queryable only via full streaming
+      decode (`read_text`-style), and footer-driven reads over an opaque
+      compressed stream fail closed with a clear error
 - [ ] **5.12** Ingest pipeline: `INSERT INTO t SELECT * FROM 'data/*.jsonl'`
       — streaming load into managed tables, batched writes, WAL interaction,
       documented partial-failure policy (per-file atomicity)
