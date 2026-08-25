@@ -12,10 +12,3 @@ workspace = true
 
 [dependencies]
 thiserror.workspace = true
-
-[lib]
-name = "atlas_server"
-
-[[bin]]
-name = "atlas-server"
-path = "src/main.rs"
