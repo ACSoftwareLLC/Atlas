@@ -11,4 +11,10 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+atlas-storage.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
+
+[dev-dependencies]
+tempfile = "3.22"

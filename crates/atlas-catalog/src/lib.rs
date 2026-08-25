@@ -11,6 +11,9 @@
 //! (milestone 2.10).
 
 pub mod error;
+pub mod model;
+pub mod persist;
+pub mod reconcile;
 
 pub use error::{Error, Result};
 

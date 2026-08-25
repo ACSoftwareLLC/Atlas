@@ -132,7 +132,7 @@ impl From<&str> for Value {
 /// SQLite column affinity.
 ///
 /// See https://sqlite.org/datatype3.html#affinity_name_examples.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Affinity {
     /// TEXT affinity.
     Text,
