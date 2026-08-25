@@ -11,7 +11,9 @@
 //! Skeleton only in B0 (milestone 1.6); config lands in B2 (1.10/1.11),
 //! the protocol shell in B5 (2.11/2.12), and wiring in B10.
 
+pub mod config;
 pub mod error;
+pub mod logging;
 
 pub use error::{Error, Result};
 

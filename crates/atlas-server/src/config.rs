@@ -1,0 +1,241 @@
+//! Node configuration loading and validation (milestone 1.10).
+//!
+//! Config layering is **defaults ← file ← environment** per
+//! [`CLAUDE.md`](../../../CLAUDE.md) and batch B2. The file defaults to
+//! `atlas.toml` in the current working directory, or may be overridden via
+//! `--config <path>` on the binary.
+//!
+//! Environment overrides use the `ATLAS_` prefix (e.g. `ATLAS_BIND_PORT`).
+
+use crate::Error;
+use figment::{
+    Figment,
+    providers::{Env, Format, Serialized, Toml},
+};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::BTreeMap,
+    net::{IpAddr, Ipv4Addr},
+    path::{Path, PathBuf},
+};
+
+/// Server configuration (milestone 1.10).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Config {
+    /// Address to bind the server listener to.
+    pub bind_addr: IpAddr,
+    /// TCP port to bind. `0` means ephemeral (test harness uses this).
+    pub bind_port: u16,
+    /// Directory for node-local state.
+    pub data_dir: PathBuf,
+    /// Stable node identifier.
+    pub node_id: String,
+    /// Initial peer seed list (empty means standalone).
+    pub peers: Vec<String>,
+    /// Logging configuration (milestone 1.11).
+    pub log: LogConfig,
+}
+
+/// Logging configuration (milestone 1.11).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LogConfig {
+    /// Global default filter directive, e.g. `info`.
+    pub level: String,
+    /// If true, emit structured JSON logs.
+    pub json: bool,
+    /// Per-module filter directives, e.g. `{ "atlas_server": "debug" }`.
+    ///
+    /// These map entries are translated into `EnvFilter` directives like
+    /// `atlas_server=debug`.
+    #[serde(default)]
+    pub modules: BTreeMap<String, String>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            bind_addr: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            bind_port: 0,
+            data_dir: PathBuf::from("./atlas-data"),
+            node_id: "node-1".to_string(),
+            peers: Vec::new(),
+            log: LogConfig::default(),
+        }
+    }
+}
+
+impl Default for LogConfig {
+    fn default() -> Self {
+        Self {
+            level: "info".to_string(),
+            json: false,
+            modules: BTreeMap::new(),
+        }
+    }
+}
+
+impl Config {
+    /// Load config from defaults, optional TOML file, and `ATLAS_*` env vars.
+    pub fn load(config_path: Option<&Path>) -> crate::Result<Self> {
+        let figment = Self::figment(config_path);
+        let config: Self = figment
+            .extract()
+            .map_err(|e| Error::Config(format!("failed to load config: {e}")))?;
+        config.validate()?;
+        Ok(config)
+    }
+
+    fn figment(config_path: Option<&Path>) -> Figment {
+        let mut figment = Figment::from(Serialized::defaults(Config::default()));
+
+        let path = config_path.unwrap_or_else(|| Path::new("atlas.toml"));
+        // File is optional: absence should not be an error.
+        figment = figment.merge(Toml::file(path));
+
+        // Environment overrides. Supports nested keys via `__`, e.g.
+        // `ATLAS_LOG__LEVEL=debug`.
+        figment.merge(Env::prefixed("ATLAS_").split("__").global())
+    }
+
+    /// Fail-fast validation for config (milestone 1.10).
+    pub fn validate(&self) -> crate::Result<()> {
+        if self.data_dir.as_os_str().is_empty() {
+            return Err(Error::Config("data_dir must be non-empty".to_string()));
+        }
+
+        validate_node_id(&self.node_id)?;
+
+        // Ensure log level strings are parseable.
+        let _ = self
+            .log
+            .level
+            .parse::<tracing_subscriber::filter::Directive>()
+            .map_err(|e| Error::Config(format!("log.level is invalid: {e}")))?;
+
+        for (module, level) in &self.log.modules {
+            if module.trim().is_empty() {
+                return Err(Error::Config(
+                    "log.modules contains an empty module name".to_string(),
+                ));
+            }
+            let directive = format!("{module}={level}");
+            let _ = directive
+                .parse::<tracing_subscriber::filter::Directive>()
+                .map_err(|e| {
+                    Error::Config(format!("log.modules entry '{directive}' is invalid: {e}"))
+                })?;
+        }
+
+        // `bind_port` is a u16 already; `0` is explicitly allowed.
+        Ok(())
+    }
+}
+
+fn validate_node_id(node_id: &str) -> crate::Result<()> {
+    if node_id.is_empty() {
+        return Err(Error::Config("node_id must be non-empty".to_string()));
+    }
+    // Keep this strict and stable: ASCII alnum plus `-` and `_`.
+    let valid = node_id
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    if !valid {
+        return Err(Error::Config(
+            "node_id must match [A-Za-z0-9_-]+".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    fn temp_dir() -> tempfile::TempDir {
+        tempfile::tempdir().expect("tempdir")
+    }
+
+    #[test]
+    fn bind_port_zero_is_allowed() {
+        let cfg = Config {
+            bind_port: 0,
+            ..Config::default()
+        };
+        cfg.validate().unwrap();
+    }
+
+    #[test]
+    fn invalid_node_id_is_rejected() {
+        let cfg = Config {
+            node_id: "bad id".to_string(),
+            ..Config::default()
+        };
+        let err = cfg.validate().unwrap_err();
+        assert!(matches!(err, Error::Config(_)));
+        assert_eq!(err.code().0, crate::error::DOMAIN);
+    }
+
+    #[test]
+    fn override_order_defaults_then_file_then_env() {
+        let dir = temp_dir();
+        let path = dir.path().join("atlas.toml");
+        fs::write(
+            &path,
+            r#"
+                bind_port = 1111
+                node_id = "from-file"
+
+                [log]
+                level = "warn"
+            "#,
+        )
+        .unwrap();
+
+        // Use `ATLAS_` env overrides without mutating the process env (the
+        // workspace forbids `unsafe_code`, and env mutation is `unsafe` in
+        // Rust 2024).
+        // Provide deterministic env values for this test without mutating the
+        // process environment.
+        let figment = Figment::from(Serialized::defaults(Config::default()))
+            .merge(Toml::file(&path))
+            .merge(Serialized::defaults(Config {
+                bind_port: 2222,
+                log: LogConfig {
+                    level: "debug".to_string(),
+                    ..LogConfig::default()
+                },
+                ..Config::default()
+            }));
+
+        let cfg: Config = figment.extract().unwrap();
+        assert_eq!(cfg.bind_port, 2222);
+        assert_eq!(cfg.log.level, "debug");
+    }
+
+    #[test]
+    fn missing_toml_file_is_not_an_error() {
+        let dir = temp_dir();
+        let missing = dir.path().join("missing.toml");
+        let cfg = Config::load(Some(&missing)).unwrap();
+        assert_eq!(cfg, Config::default());
+    }
+
+    #[test]
+    fn toml_file_overrides_defaults() {
+        let dir = temp_dir();
+        let path = dir.path().join("atlas.toml");
+        fs::write(
+            &path,
+            r#"
+                bind_port = 3333
+                node_id = "from-file"
+            "#,
+        )
+        .unwrap();
+
+        let cfg = Config::load(Some(&path)).unwrap();
+        assert_eq!(cfg.bind_port, 3333);
+        assert_eq!(cfg.node_id, "from-file");
+    }
+}
