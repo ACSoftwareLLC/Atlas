@@ -276,9 +276,10 @@ fn text_to_numeric(s: &str) -> Option<Value> {
     }
 
     if let Ok(r) = trimmed.parse::<f64>() {
-        if let Some(i) = real_to_integer_if_exact(r) {
-            return Some(Value::Integer(i));
-        }
+        // NOTE(affinity): Do not collapse an exactly-integer REAL (e.g. "123.0")
+        // to INTEGER here. SQLite's column-affinity parsing preserves REAL
+        // storage class; only CAST-expression semantics may collapse REAL→INTEGER,
+        // and that behavior is deferred to B3's differential oracle.
         return Some(Value::Real(r));
     }
 
@@ -366,7 +367,7 @@ mod tests {
 
         assert_eq!(
             Affinity::Numeric.apply(Value::Text("123.0".into())),
-            Value::Integer(123)
+            Value::Real(123.0)
         );
 
         assert_eq!(
