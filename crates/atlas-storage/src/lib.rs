@@ -13,8 +13,10 @@
 //! in B3 (milestone 2.1, 2.5).
 
 pub mod error;
+pub mod value;
 
 pub use error::{Error, Result};
+pub use value::{Affinity, StorageClass, Value};
 
 /// This crate's name, as addressed in logs and diagnostics.
 pub const NAME: &str = "atlas-storage";
