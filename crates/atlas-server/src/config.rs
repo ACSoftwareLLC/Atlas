@@ -37,6 +37,13 @@ pub struct Config {
 }
 
 /// Logging configuration (milestone 1.11).
+///
+/// Environment variable overrides (via Figment `Env::prefixed("ATLAS_")` with
+/// `__` nesting) use these names:
+///
+/// - `ATLAS_LOG__LEVEL`
+/// - `ATLAS_LOG__JSON`
+/// - `ATLAS_LOG__MODULES__<KEY>` (e.g. `ATLAS_LOG__MODULES__atlas_server=debug`)
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LogConfig {
     /// Global default filter directive, e.g. `info`.
@@ -192,11 +199,14 @@ mod tests {
         )
         .unwrap();
 
-        // Use `ATLAS_` env overrides without mutating the process env (the
-        // workspace forbids `unsafe_code`, and env mutation is `unsafe` in
-        // Rust 2024).
-        // Provide deterministic env values for this test without mutating the
-        // process environment.
+        // This test proves the Figment merge ordering (defaults → file → “env”),
+        // but it intentionally does NOT exercise Figment's real environment
+        // provider wiring (`Env::prefixed("ATLAS_")`). We avoid mutating the
+        // process environment because the workspace forbids `unsafe_code`, and
+        // Rust 2024 makes `std::env::set_var` unsafe.
+        //
+        // Instead we simulate the env layer deterministically using a
+        // `Serialized` provider.
         let figment = Figment::from(Serialized::defaults(Config::default()))
             .merge(Toml::file(&path))
             .merge(Serialized::defaults(Config {
@@ -237,5 +247,24 @@ mod tests {
         let cfg = Config::load(Some(&path)).unwrap();
         assert_eq!(cfg.bind_port, 3333);
         assert_eq!(cfg.node_id, "from-file");
+    }
+
+    #[test]
+    fn figment_builder_includes_atlas_env_provider() {
+        // Smoke test: ensure `Config::figment(None)` includes the real Figment
+        // environment provider layer (wiring via `Env::prefixed("ATLAS_")`).
+        //
+        // We don't assert full env parsing here because mutating the process
+        // environment is `unsafe` on Rust 2024 and forbidden by workspace policy.
+        let figment = Config::figment(None);
+
+        let has_atlas_env = figment
+            .metadata()
+            .any(|md| md.name.contains("ATLAS_"));
+
+        assert!(
+            has_atlas_env,
+            "expected Config::figment(None) to include an Env provider for ATLAS_"
+        );
     }
 }
