@@ -1,0 +1,4 @@
+# Minimal rustfmt config, edition-consistent (edition 2024 is the default
+# rustfmt style since 1.85; no override needed). max_width left at the 100
+# default, matching CLAUDE.md's doc-comment density.
+edition = "2024"

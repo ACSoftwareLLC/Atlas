@@ -1,0 +1,46 @@
+# cargo-deny configuration (milestone 1.8): license allow-list and advisory
+# checking. Run via `cargo deny check` (see justfile `lint`).
+
+[graph]
+# Check dev/build dependencies too — licenses apply to the whole build.
+all-features = true
+
+[licenses]
+version = 2
+# Atlas is MIT. Permit the common permissive OSS licenses used by the Rust
+# ecosystem. copyleft (GPL/AGPL/LGPL) fails the check. The list is
+# forward-looking: until real dependencies land, unmatched entries would
+# otherwise warn on every run.
+unused-allowed-license = "allow"
+allow = [
+    "MIT",
+    "MIT-0",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "ISC",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "0BSD",
+    "Unicode-3.0",
+    "Unicode-DFS-2016",
+    "Zlib",
+    "CC0-1.0",
+]
+
+[advisories]
+version = 2
+# Unmaintained-crate advisories (RUSTSEC "unmaintained") are informational,
+# not vulnerabilities; a hard deny would block on ecosystem churn. Vulns are
+# denied by default. CI (B11) may tighten this once a triage owner exists.
+yanked = "warn"
+
+[bans]
+# Not enforced for now: multiple versions of a dep are noise, not risk.
+multiple-versions = "warn"
+wildcards = "allow"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

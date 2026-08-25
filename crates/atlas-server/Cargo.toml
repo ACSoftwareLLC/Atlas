@@ -1,0 +1,13 @@
+[package]
+name = "atlas-server"
+description = "Atlas node: config, logging, listener, sessions"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]

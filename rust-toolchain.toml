@@ -1,0 +1,4 @@
+[toolchain]
+# Default profile (not "minimal") so rustfmt/clippy/rust-docs install with
+# the toolchain — CI and fresh checkouts need them (milestone 1.7/1.8).
+channel = "1.97.1"
