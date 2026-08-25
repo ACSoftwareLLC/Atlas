@@ -258,9 +258,7 @@ mod tests {
         // environment is `unsafe` on Rust 2024 and forbidden by workspace policy.
         let figment = Config::figment(None);
 
-        let has_atlas_env = figment
-            .metadata()
-            .any(|md| md.name.contains("ATLAS_"));
+        let has_atlas_env = figment.metadata().any(|md| md.name.contains("ATLAS_"));
 
         assert!(
             has_atlas_env,
