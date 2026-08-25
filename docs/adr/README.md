@@ -57,3 +57,4 @@ Each serious alternative and the specific reason it lost (not just "worse").
 | [0007](0007-replication-determinism.md) | Replication determinism policy for partition Raft groups | Accepted |
 | [0008](0008-protocol-completions.md) | Protocol completions — correlation, frame limits, chunked transfer | Accepted |
 | [0009](0009-catalog-truth-and-ddl-atomicity.md) | Catalog source of truth and DDL atomicity | Accepted |
+| [0010](0010-executor-concurrency-model.md) | Executor concurrency model — sync batch-grain core, async shell | Accepted |
