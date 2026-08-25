@@ -10,5 +10,9 @@
 //! Skeleton only in B0 (milestone 1.6); catalog v0 lands in B6
 //! (milestone 2.10).
 
+pub mod error;
+
+pub use error::{Error, Result};
+
 /// This crate's name, as addressed in logs and diagnostics.
 pub const NAME: &str = "atlas-catalog";

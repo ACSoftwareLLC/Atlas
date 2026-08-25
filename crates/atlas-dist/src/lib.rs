@@ -10,5 +10,9 @@
 //!
 //! Skeleton only in B0 (milestone 1.6).
 
+pub mod error;
+
+pub use error::{Error, Result};
+
 /// This crate's name, as addressed in logs and diagnostics.
 pub const NAME: &str = "atlas-dist";

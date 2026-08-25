@@ -10,5 +10,9 @@
 //! (milestone 2.13). No binary target is shipped yet — it arrives
 //! with B8.
 
+pub mod error;
+
+pub use error::{Error, Result};
+
 /// This crate's name, as addressed in logs and diagnostics.
 pub const NAME: &str = "atlas-cli";

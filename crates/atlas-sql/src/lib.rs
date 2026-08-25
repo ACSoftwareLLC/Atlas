@@ -11,5 +11,9 @@
 //! Skeleton only in B0 (milestone 1.6); the lexer/parser land in B4
 //! (milestone 2.6–2.7) and the evaluator/executor in B9 (2.8–2.9).
 
+pub mod error;
+
+pub use error::{Error, Result};
+
 /// This crate's name, as addressed in logs and diagnostics.
 pub const NAME: &str = "atlas-sql";

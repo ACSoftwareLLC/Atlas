@@ -12,5 +12,9 @@
 //! Skeleton only in B0 (milestone 1.6); the trait and SQLite backend land
 //! in B3 (milestone 2.1, 2.5).
 
+pub mod error;
+
+pub use error::{Error, Result};
+
 /// This crate's name, as addressed in logs and diagnostics.
 pub const NAME: &str = "atlas-storage";
