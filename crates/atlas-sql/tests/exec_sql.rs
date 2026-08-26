@@ -290,7 +290,7 @@ fn qualified_references_resolve_through_table_and_alias() {
         "INSERT INTO people (name, score) VALUES ('ann', 2.5), ('bob', 1.0)",
     );
 
-    // Alias qualifies; bare names still work alongside it.
+    // Alias qualifies; unqualified names still resolve.
     let rs = query(
         &mut e,
         "SELECT u.name FROM people AS u WHERE u.score >= 2.0",
@@ -299,11 +299,36 @@ fn qualified_references_resolve_through_table_and_alias() {
     let rs = query(&mut e, "SELECT name FROM people WHERE score < 2.0");
     assert_eq!(rs.rows, vec![vec![text("bob")]]);
 
+    // But the alias REPLACES the table name for the rest of the query:
+    // `people.name` under `AS u` is "no such column" (verified against the
+    // engine oracle).
+    let err = expect_exec_err(&mut e, "SELECT people.name FROM people AS u");
+    assert!(matches!(err, atlas_sql::Error::UndefinedColumn(ref m) if m == "people.name"));
+
     // Unknown qualifier / column surface the resolution error.
     let err = expect_exec_err(&mut e, "SELECT * FROM people AS u WHERE other.name = 'x'");
     assert!(matches!(err, atlas_sql::Error::UndefinedColumn(ref m) if m == "other.name"));
     let err = expect_exec_err(&mut e, "SELECT nope FROM people");
     assert_eq!(err.code(), (0x0200, 0x0007));
+}
+
+#[test]
+fn float_results_that_would_be_nan_surface_null() {
+    let (_dir, mut e) = setup();
+    run(&mut e, "CREATE TABLE n (a INTEGER)");
+    run(&mut e, "INSERT INTO n VALUES (7)");
+    // Each side overflows to +Inf (7 * 1e308); Inf - Inf would be NaN —
+    // and SQLite has no NaN: it surfaces as NULL (probe-verified against
+    // the engine: SELECT (1e308*10) - (1e308*10) IS NULL → 1).
+    assert_eq!(
+        query(&mut e, "SELECT (a * 1e308) - (a * 1e308) FROM n").rows,
+        vec![vec![Value::Null]]
+    );
+    // NULL results filter out like false-or-NULL.
+    assert_eq!(
+        query(&mut e, "SELECT a FROM n WHERE (a * 1e308) - (a * 1e308)").rows,
+        Vec::<Vec<Value>>::new()
+    );
 }
 
 #[test]

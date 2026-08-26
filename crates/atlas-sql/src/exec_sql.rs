@@ -195,17 +195,13 @@ fn select(
     let source = engine.scan(database, &from.name, None)?;
     let src_schema: Vec<Column> = source.schema().to_vec();
 
-    // Qualifiers visible to column references: the table name plus any
-    // alias (`FROM t AS u` admits both spellings, like SQLite).
-    let relations_owned: Vec<String> = {
-        let mut relations = vec![from.name.clone()];
-        if let Some(alias) = &from.alias
-            && !relations.iter().any(|r| r.eq_ignore_ascii_case(alias))
-        {
-            relations.push(alias.clone());
-        }
-        relations
-    };
+    // Qualifiers visible to column references. SQLite semantics: an alias
+    // REPLACES the table name for the rest of the query — under
+    // `FROM people AS u`, only `u.col` is addressable and `people.col`
+    // fails resolution ("no such column"), so when an alias is present it
+    // alone forms the relation list.
+    let relations_owned: Vec<String> =
+        vec![from.alias.clone().unwrap_or_else(|| from.name.clone())];
     let relation_refs: Vec<&str> = relations_owned.iter().map(String::as_str).collect();
     let ctx = InputSchema {
         columns: &src_schema,

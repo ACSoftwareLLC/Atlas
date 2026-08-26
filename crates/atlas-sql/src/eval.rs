@@ -33,7 +33,8 @@
 //!   in floating point; integer division/modulo by zero is NULL; **integer
 //!   overflow promotes to REAL rather than erroring** on this engine
 //!   generation (controller ruling for B9: follow the oracle; pre-3.47
-//!   SQLite raised "integer overflow" here instead).
+//!   SQLite raised "integer overflow" here instead); float results that
+//!   would be NaN normalize to NULL — SQLite has no NaN.
 //! * **Modulo `%`** — both operands are intified (CAST-to-INTEGER:
 //!   truncate toward zero, saturate, NaN→0) before the remainder; the
 //!   result is INTEGER unless an operand was REAL-class, then REAL;
@@ -310,6 +311,10 @@ fn truthy(value: &Value) -> Option<bool> {
     match value {
         Value::Null => None,
         Value::Integer(i) => Some(*i != 0),
+        // SQLite has no NaN (datatype3.html §3.1: values that would be NaN
+        // are stored/normalized as NULL); a stray NaN is therefore unknown,
+        // exactly like NULL, instead of truthy (`NaN != 0.0` is true).
+        Value::Real(r) if r.is_nan() => None,
         Value::Real(r) => Some(*r != 0.0),
         // Numeric context per https://sqlite.org/lang_expr.html#booleanexpr:
         // text coerces first, so 'abc' (no number → 0) is false and '-1'
@@ -438,19 +443,19 @@ fn compare(l: &Value, r: &Value) -> Option<std::cmp::Ordering> {
     if l.is_null() || r.is_null() {
         return None;
     }
+    // SQLite has no NaN (datatype3.html §3.1): float results that would be
+    // NaN are normalized to NULL upstream ([`arith`], storage), so a stray
+    // NaN compares like NULL — the comparison itself is NULL (three-valued
+    // logic). Handling it here keeps both numeric paths consistent, where
+    // per-arm handling once ordered NaN greatest on one path and least on
+    // the other.
+    if matches!(l, Real(a) if a.is_nan()) || matches!(r, Real(b) if b.is_nan()) {
+        return None;
+    }
     let ord = match (l, r) {
         (Integer(a), Integer(b)) => a.cmp(b),
-        (Real(a), Real(b)) => {
-            // NaN cannot arise from SQLite arithmetic (div-by-zero is NULL);
-            // treat it as larger than everything if it ever appears.
-            if a.is_nan() {
-                Ordering::Greater
-            } else if b.is_nan() {
-                Ordering::Less
-            } else {
-                a.partial_cmp(b).unwrap_or(Ordering::Equal)
-            }
-        }
+        // NaN excluded above, so the total order always applies.
+        (Real(a), Real(b)) => a.partial_cmp(b).unwrap_or(Ordering::Equal),
         (Integer(a), Real(b)) => cmp_i64_f64(*a, *b),
         (Real(a), Integer(b)) => cmp_i64_f64(*b, *a).reverse(),
         (Text(a), Text(b)) => a.as_bytes().cmp(b.as_bytes()),
@@ -464,13 +469,13 @@ fn compare(l: &Value, r: &Value) -> Option<std::cmp::Ordering> {
 /// Exact INTEGER-vs-REAL ordering, immune to f64's 53-bit mantissa:
 /// SQLite answers `9007199254740993 < 9007199254740992.0` with false
 /// (they compare equal), which naive `as f64` conversion gets wrong.
+///
+/// Precondition: `r` is finite — NaN compares like NULL upstream in
+/// [`compare`] before this runs.
 fn cmp_i64_f64(i: i64, r: f64) -> std::cmp::Ordering {
     use std::cmp::Ordering;
 
     const TWO_POW_63: f64 = 9_223_372_036_854_775_808.0; // exactly representable
-    if r.is_nan() {
-        return Ordering::Greater;
-    }
     if r >= TWO_POW_63 {
         return Ordering::Less; // every i64 < 2^63
     }
@@ -500,7 +505,8 @@ fn cmp_i64_f64(i: i64, r: f64) -> std::cmp::Ordering {
 /// overflow, which promotes the operation to REAL (controller ruling B9:
 /// follow the bundled engine, which yields Real(2^63) for
 /// `9223372036854775807 + 1`); any REAL operand runs the whole op in f64
-/// (silent ±Inf on float overflow, as observed on the engine).
+/// (±Inf on float overflow, as observed on the engine); results that would
+/// be NaN normalize to NULL — SQLite has no NaN.
 fn arith(op: BinaryOperator, l: &Value, r: &Value) -> Value {
     let (l, r) = match (numeric_operand(l), numeric_operand(r)) {
         (Some(l), Some(r)) => (l, r),
@@ -527,11 +533,26 @@ fn arith(op: BinaryOperator, l: &Value, r: &Value) -> Value {
             // Overflow (and only overflow: the zero divisor returned above)
             // promotes to REAL, mirroring the bundled engine.
             exact.map_or_else(
-                || Value::Real(real_apply(op, a as f64, b as f64)),
+                || real_value(real_apply(op, a as f64, b as f64)),
                 Value::Integer,
             )
         }
-        (op, l, r) => Value::Real(real_apply(op, num_f64(l), num_f64(r))),
+        (op, l, r) => real_value(real_apply(op, num_f64(l), num_f64(r))),
+    }
+}
+
+/// Wraps a raw f64 arithmetic result as a [`Value`], normalizing NaN to
+/// NULL: SQLite has no NaN — float results that would be NaN (reachable
+/// through deliberately-kept ±Inf operands, e.g. `Inf - Inf` or `0 * Inf`)
+/// surface as NULL, exactly like `SELECT (1e308*10) - (1e308*10)` returns
+/// NULL on the engine (https://sqlite.org/datatype3.html §3.1).
+/// ±Inf survives, as observed on the engine (`1e300*1e300` → Inf).
+/// Modulo needs no such step: [`intify`] maps any NaN operand to 0 pre-op.
+fn real_value(r: f64) -> Value {
+    if r.is_nan() {
+        Value::Null
+    } else {
+        Value::Real(r)
     }
 }
 
@@ -1003,6 +1024,59 @@ mod tests {
         assert_eq!(
             run(BinaryOperator::Add, Value::Real(2.5), Value::Integer(1)),
             Value::Real(3.5)
+        );
+    }
+
+    #[test]
+    fn nan_arithmetic_results_normalize_to_null_like_sqlite() {
+        let run =
+            |op: BinaryOperator, l: Value, r: Value| eval_one(&bin(op, lit(l), lit(r)), &[], &[]);
+        // Float overflow keeps ±Inf (see the overflow test above)...
+        assert_eq!(
+            run(BinaryOperator::Mul, Value::Real(1e308), Value::Real(10.0)),
+            Value::Real(f64::INFINITY)
+        );
+        // ...but SQLite has no NaN: Inf - Inf and 0 * Inf surface as NULL
+        // (probe-verified against the engine:
+        // SELECT (1e308*10) - (1e308*10) IS NULL → 1).
+        assert_eq!(
+            run(
+                BinaryOperator::Sub,
+                Value::Real(f64::INFINITY),
+                Value::Real(f64::INFINITY)
+            ),
+            Value::Null
+        );
+        assert_eq!(
+            run(
+                BinaryOperator::Mul,
+                Value::Real(0.0),
+                Value::Real(f64::INFINITY)
+            ),
+            Value::Null
+        );
+        // A stray NaN compares like NULL — the comparison itself is NULL
+        // on every operator (previously inconsistent across numeric paths).
+        for op in [
+            BinaryOperator::Eq,
+            BinaryOperator::NotEq,
+            BinaryOperator::Lt,
+            BinaryOperator::Gt,
+        ] {
+            assert_eq!(
+                run(op, Value::Integer(1), Value::Real(f64::NAN)),
+                Value::Null
+            );
+            assert_eq!(
+                run(op, Value::Real(f64::NAN), Value::Real(1.0)),
+                Value::Null
+            );
+        }
+        // Truthiness treats NaN as unknown too: NOT NaN is NULL, so WHERE
+        // masks drop such rows instead of keeping them.
+        assert_eq!(
+            eval_one(&not(lit(Value::Real(f64::NAN))), &[], &[]),
+            Value::Null
         );
     }
 
