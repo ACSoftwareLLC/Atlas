@@ -87,6 +87,10 @@ pub struct ResultSet {
     pub columns: Vec<ColumnDesc>,
     /// Result rows; each row has exactly `columns.len()` cells.
     pub rows: Vec<Vec<Value>>,
+    /// Rows affected by a mutating statement (DML), as reported by the
+    /// engine after its durable commit (step 2.14); 0 otherwise. Mirrored
+    /// into the terminal [`QueryComplete`] frame (appended by B10).
+    pub rows_affected: i64,
 }
 
 /// Client → server: execute SQL text (`0x0001`).
@@ -605,6 +609,7 @@ mod tests {
                 vec![Value::Integer(1), Value::Text("a".to_string())],
                 vec![Value::Null, Value::Blob(vec![1, 2, 3])],
             ],
+            rows_affected: 0,
         };
 
         let schema_body = encode_result_schema(&ResultSchema {
@@ -631,6 +636,15 @@ mod tests {
         });
         let done = decode_query_complete(&done_body).unwrap();
         assert_eq!(done.request_id, 42);
+
+        // B10: the shared result shape carries the mutation count that the
+        // completion frame mirrors.
+        let set = ResultSet {
+            columns: vec![],
+            rows: vec![],
+            rows_affected: 3,
+        };
+        assert_eq!(set.rows_affected, 3);
     }
 
     /// Additive evolution rule (ADR-0002): unknown trailing fields after a

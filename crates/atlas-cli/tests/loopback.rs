@@ -27,8 +27,13 @@ fn spawn_stub() -> Server {
 }
 
 /// Spawn a server whose executor always fails (for the error-frame path).
+///
+/// B10 note: executor failures travel as `StatementError`; converting the
+/// crate error via `From` keeps the same registered wire pair
+/// (`0x0100/0x0007`) this test has always asserted.
 fn spawn_failing() -> Server {
-    let executor: SqlExecutor = Box::new(|_| Err(atlas_server::Error::Session("boom".to_string())));
+    let executor: SqlExecutor =
+        Box::new(|_| Err(atlas_server::Error::Session("boom".to_string()).into()));
     Server::bind(
         "127.0.0.1:0".parse().expect("loopback addr"),
         proto::DEFAULT_MAX_FRAME_LEN,

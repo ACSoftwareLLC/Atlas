@@ -356,7 +356,14 @@ impl TestClient {
                         done.request_id, request_id,
                         "correlation id mismatch on QueryComplete"
                     );
-                    return message::ResultSet { columns, rows };
+                    // The harness reports query results only; mutation
+                    // counts stay observable through the completion frame
+                    // at call sites that need them.
+                    return message::ResultSet {
+                        columns,
+                        rows,
+                        rows_affected: done.rows_affected,
+                    };
                 }
                 Some(message::MessageType::ErrorResponse) => {
                     let err = message::decode_error_response(&frame.body)

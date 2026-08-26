@@ -93,14 +93,26 @@ fn create_table(
     defs: &[ColumnDef],
     if_not_exists: bool,
 ) -> Result<ExecOut> {
-    let columns = defs.iter().map(engine_column).collect();
-    let schema = TableSchema { columns };
+    let schema = table_schema(defs);
     match engine.create_table(database, name, &schema) {
         Ok(()) => Ok(ExecOut::Created),
         // CREATE TABLE IF NOT EXISTS tolerates an existing table, exactly
         // like SQLite (the statement is a success, not a no-op error).
         Err(atlas_storage::Error::DuplicateTable(_)) if if_not_exists => Ok(ExecOut::Created),
         Err(e) => Err(e.into()),
+    }
+}
+
+/// Builds the engine [`TableSchema`] for parsed column definitions.
+///
+/// Composition seam extracted for batch B10's engine-first DDL (ADR-0009):
+/// the server applies this schema to the engine *before* refreshing the
+/// catalog projection, so both entry paths share one affinity/constraint
+/// mapping. NOTE(defaults): same M2 limits as [`execute_in`] — `DEFAULT`
+/// expressions are parsed but not retained by the engine schema.
+pub fn table_schema(defs: &[ColumnDef]) -> TableSchema {
+    TableSchema {
+        columns: defs.iter().map(engine_column).collect(),
     }
 }
 
@@ -173,7 +185,14 @@ fn insert(
             // INSERT VALUES see no input row: only literals and constant
             // sub-expressions compile here (column refs are rejected at
             // resolution time, matching SQLite's "no such column").
-            values[position] = CompiledExpr::compile(expr, &InputSchema::EMPTY)?.eval_const()?;
+            let value = CompiledExpr::compile(expr, &InputSchema::EMPTY)?.eval_const()?;
+            // B10 coercion point: apply the target column's affinity per
+            // SQLite's datatype3 rules before handing rows over. The
+            // embedded SQLite engine re-applies store-time affinity
+            // natively (application is idempotent); doing it here keeps
+            // the contract explicit at the trait boundary for any
+            // backend.
+            values[position] = schema[position].affinity.apply(value);
         }
         input_rows.push(InputRow {
             rowid: None,

@@ -110,6 +110,8 @@ dependencies = [
 name = "atlas-server"
 version = "0.1.0"
 dependencies = [
+ "atlas-catalog",
+ "atlas-sql",
  "atlas-storage",
  "figment",
  "serde",

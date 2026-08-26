@@ -63,6 +63,7 @@ fn golden_stub_echo_result_set() {
     let set = ResultSet {
         columns: vec![col("result", Some("TEXT"))],
         rows: vec![vec![Value::Text("select 'hello'".to_string())]],
+        rows_affected: 0,
     };
     // Width = max(6, 14) = 14.
     assert_eq!(

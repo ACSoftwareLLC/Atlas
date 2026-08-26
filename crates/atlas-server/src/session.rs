@@ -1,4 +1,4 @@
-//! Per-connection session loop (milestone 2.12).
+//! Per-connection session loop (milestone 2.12; execution wired in B10).
 //!
 //! A session performs the ATLP versioned handshake, then dispatches frames:
 //! [`MessageType::SqlRequest`] executes against the pluggable [`SqlExecutor`]
@@ -10,26 +10,90 @@
 //! violation and close the connection. Shutdown is cooperative: the loop
 //! checks the flag between frames, so an already-received frame always
 //! completes before the connection closes.
+//!
+//! **Error discipline (B10):** statement-level failures — parse/resolution/
+//! execution errors and result-encoding failures such as an oversized row
+//! ([`Error::WireEncode`]) — are answered as `ErrorResponse` frames and keep
+//! the session open. Only framing, handshake, and transport failures end the
+//! session.
 
 use crate::{
     Error, Result,
     proto::{self, message},
 };
+use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use atlas_storage::value::Value;
 
-/// The pluggable SQL executor seam (batch B5 stub; real parse→plan→execute
-/// path lands in B10 per `docs/BATCHES.md` Wave 3).
+/// A statement-execution failure reported by the [`SqlExecutor`] seam.
 ///
-/// Receives SQL text, returns a complete [`message::ResultSet`] or a crate
-/// error whose `(domain, subcode)` pair travels on the wire.
-pub type SqlExecutor = Box<dyn Fn(&str) -> Result<message::ResultSet> + Send + Sync>;
+/// Unlike [`crate::Error`] (which describes *node/runtime* faults in the
+/// `atlas-server` domain), a statement failure carries the stable wire pair
+/// of whichever subsystem rejected it per contract C5: `0x0200/*` from the
+/// SQL front-end, `0x0300/*` from the engine, `0x0400/*` from the catalog.
+/// The pairs are registered in `docs/error-codes.md`; this envelope adds no
+/// code of its own (appended by B10).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StatementError {
+    /// Error domain (crate prefix), e.g. `0x0200` for `atlas-sql`.
+    pub domain: u16,
+    /// Subcode within the domain.
+    pub subcode: u16,
+    /// Human-readable detail for logs and CLI display.
+    pub message: String,
+}
 
-/// The built-in stub executor: echoes the received SQL back through a real
+impl StatementError {
+    /// Builds an envelope for a registered `(domain, subcode)` pair.
+    pub fn new(domain: u16, subcode: u16, message: impl Into<String>) -> Self {
+        Self {
+            domain,
+            subcode,
+            message: message.into(),
+        }
+    }
+
+    /// The registered `(domain, subcode)` pair this error carries.
+    pub fn code_pair(&self) -> (u16, u16) {
+        (self.domain, self.subcode)
+    }
+}
+
+impl fmt::Display for StatementError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "statement failed ({:#06x}/{:#06x}): {}",
+            self.domain, self.subcode, self.message
+        )
+    }
+}
+
+impl std::error::Error for StatementError {}
+
+impl From<Error> for StatementError {
+    fn from(e: Error) -> Self {
+        let (domain, subcode) = e.code();
+        Self::new(domain, subcode, e.to_string())
+    }
+}
+
+/// The pluggable SQL executor seam (B5 shell; real parse → resolve →
+/// execute path wired in B10 via [`crate::executor::NodeExecutor`]).
+///
+/// Receives SQL text, returns a complete [`message::ResultSet`] or a
+/// [`StatementError`] whose registered `(domain, subcode)` pair travels on
+/// the wire verbatim.
+pub type SqlExecutor =
+    Box<dyn Fn(&str) -> std::result::Result<message::ResultSet, StatementError> + Send + Sync>;
+
+/// The B5 stub executor: echoes the received SQL back through a real
 /// one-column result set, exercising the full schema/rows/completion path.
 ///
-/// Used by `main.rs` (B5) and available to tests and the harness.
+/// Production wiring replaced this with [`crate::executor::NodeExecutor`]
+/// (B10); the stub remains the canned backend for the protocol tests of B5,
+/// the harness (1.13), and the CLI loopback (2.13).
 pub struct EchoExecutor;
 
 impl EchoExecutor {
@@ -41,6 +105,7 @@ impl EchoExecutor {
                 decl_type: Some("TEXT".to_string()),
             }],
             rows: vec![vec![Value::Text(sql.to_string())]],
+            rows_affected: 0,
         }
     }
 }
@@ -57,10 +122,18 @@ fn probe_request_id(body: &[u8]) -> u64 {
 /// ADR-0002: [`MessageType::ResultSchema`], then rows split into
 /// [`MessageType::RowsChunk`] bodies of at most `max_chunk_len` encoded
 /// bytes each ([`chunk_rows`], ADR-0008 §4 discipline), then a
-/// [`MessageType::QueryComplete`] completion frame.
+/// [`MessageType::QueryComplete`] completion frame carrying the result's
+/// [`message::ResultSet::rows_affected`].
 ///
-/// All frames echo `request_id`. The stub executor's results are tiny so
-/// they normally fit one chunk; the splitting exists for B10's real path.
+/// All frames echo `request_id`. Small results normally fit one chunk;
+/// splitting exists for real query output. NOTE(last_insert_rowid): M2 does
+/// not track SQLite's last-insert-rowid across the engine trait; the field
+/// stays 0 until a later milestone exposes it.
+///
+/// Fails with [`Error::WireEncode`] when a result cannot be streamed within
+/// the configured budget (an oversized single row); callers answer the
+/// request with an error frame instead of tearing the session down (B10
+/// error discipline).
 pub fn build_result_frames(
     set: &message::ResultSet,
     request_id: u64,
@@ -80,7 +153,7 @@ pub fn build_result_frames(
         message::MessageType::QueryComplete,
         message::encode_query_complete(&message::QueryComplete {
             request_id,
-            rows_affected: 0,
+            rows_affected: set.rows_affected,
             last_insert_rowid: 0,
         }),
     ));
@@ -92,6 +165,11 @@ pub fn build_result_frames(
 /// Each chunk carries the full encoded body (request-id prefix included), so
 /// every emitted frame respects the budget end to end. An empty row list
 /// yields no chunks.
+///
+/// A single row whose own encoded body would exceed the budget can never fit
+/// any chunk; it fails with [`Error::WireEncode`] rather than silently
+/// emitting an over-budget frame (B5 invariant, answered as an ErrorResponse
+/// per B10's error discipline).
 fn chunk_rows(request_id: u64, rows: Vec<Vec<Value>>, max_chunk_len: u32) -> Result<Vec<Vec<u8>>> {
     let mut chunks = Vec::new();
     let mut current: Vec<Vec<Value>> = Vec::new();
@@ -104,12 +182,24 @@ fn chunk_rows(request_id: u64, rows: Vec<Vec<Value>>, max_chunk_len: u32) -> Res
         })?
         .len()
             - 8;
-        if !current.is_empty() && current_len + row_cost > max_chunk_len as usize {
-            chunks.push(message::encode_rows_chunk(&message::RowsChunk {
-                request_id,
-                rows: std::mem::take(&mut current),
-            })?);
-            current_len = 8;
+        if current_len + row_cost > max_chunk_len as usize {
+            if !current.is_empty() {
+                chunks.push(message::encode_rows_chunk(&message::RowsChunk {
+                    request_id,
+                    rows: std::mem::take(&mut current),
+                })?);
+                current_len = 8;
+            }
+            // With the buffer flushed, this lone row would form a chunk of
+            // its own — if even that exceeds the budget, no framing can
+            // carry it (B5 invariant).
+            if 8 + row_cost > max_chunk_len as usize {
+                return Err(Error::WireEncode(format!(
+                    "single encoded row of {} bytes exceeds configured max_chunk_len {} and cannot be streamed",
+                    8 + row_cost,
+                    max_chunk_len
+                )));
+            }
         }
         current.push(row);
         current_len += row_cost;
@@ -133,19 +223,17 @@ fn handle_frame(
         Some(message::MessageType::SqlRequest) => {
             let req = message::decode_sql_request(&frame.body)?;
             match executor(&req.sql) {
-                Ok(set) => build_result_frames(&set, req.request_id, max_chunk_len),
-                Err(e) => {
-                    let (domain, subcode) = e.code();
-                    Ok(vec![(
-                        message::MessageType::ErrorResponse,
-                        message::encode_error_response(&message::ErrorResponse {
-                            request_id: req.request_id,
-                            domain,
-                            subcode,
-                            message: e.to_string(),
-                        }),
-                    )])
+                Ok(set) => {
+                    // Encoding failures (e.g. an oversized row) are per-
+                    // request failures: answer with an error frame echoing
+                    // the correlation id and keep the session open (B10).
+                    Ok(
+                        build_result_frames(&set, req.request_id, max_chunk_len).unwrap_or_else(
+                            |e| error_reply_frames(req.request_id, &StatementError::from(e)),
+                        ),
+                    )
                 }
+                Err(e) => Ok(error_reply_frames(req.request_id, &e)),
             }
         }
         Some(other) => Err(Error::Session(format!(
@@ -171,6 +259,20 @@ fn handle_frame(
             )])
         }
     }
+}
+
+/// The single `ErrorResponse` frame answering a failed statement, echoing
+/// `request_id` with the error's registered `(domain, subcode)` pair.
+fn error_reply_frames(request_id: u64, e: &StatementError) -> Vec<(message::MessageType, Vec<u8>)> {
+    vec![(
+        message::MessageType::ErrorResponse,
+        message::encode_error_response(&message::ErrorResponse {
+            request_id,
+            domain: e.domain,
+            subcode: e.subcode,
+            message: e.message.clone(),
+        }),
+    )]
 }
 
 /// Serve one established connection: handshake, then the frame loop.
@@ -278,7 +380,8 @@ mod tests {
 
     #[test]
     fn executor_error_becomes_error_response_with_wire_code() {
-        let failing: SqlExecutor = Box::new(|_| Err(Error::Session("boom".to_string())));
+        let failing: SqlExecutor =
+            Box::new(|_| Err(StatementError::from(Error::Session("boom".to_string()))));
         let raw = proto::encode_frame(
             message::MessageType::SqlRequest as u16,
             &message::encode_sql_request(&message::SqlRequest {
@@ -349,6 +452,7 @@ mod tests {
             rows: (0..100)
                 .map(|i| vec![Value::Text(format!("row-{i}-{}", "x".repeat(64)))])
                 .collect(),
+            rows_affected: 0,
         };
         let frames = build_result_frames(&set, 9, 1024).unwrap();
 
@@ -384,6 +488,7 @@ mod tests {
         let set = message::ResultSet {
             columns: vec![],
             rows: vec![],
+            rows_affected: 0,
         };
         let frames = build_result_frames(&set, 1, 1024).unwrap();
         let types: Vec<_> = frames.iter().map(|(t, _)| *t).collect();
@@ -394,6 +499,84 @@ mod tests {
                 message::MessageType::QueryComplete,
             ]
         );
+    }
+
+    /// B10: the completion frame mirrors the result's mutation count
+    /// (`rows_affected`), so DML acks carry what the engine committed.
+    #[test]
+    fn build_result_frames_reports_rows_affected_in_completion() {
+        let set = message::ResultSet {
+            columns: vec![],
+            rows: vec![],
+            rows_affected: 7,
+        };
+        let frames = build_result_frames(&set, 3, 1024).unwrap();
+        let done = frames.last().unwrap();
+        assert_eq!(done.0, message::MessageType::QueryComplete);
+        let complete = message::decode_query_complete(&done.1).unwrap();
+        assert_eq!(complete.request_id, 3);
+        assert_eq!(complete.rows_affected, 7);
+    }
+
+    /// B5 invariant enforced by B10: one row whose encoded body exceeds the
+    /// chunk budget can never be streamed — chunk_rows fails with a clear
+    /// WireEncode error instead of emitting an over-budget frame.
+    #[test]
+    fn oversized_single_row_is_rejected_with_wire_encode_error() {
+        let rows = vec![vec![Value::Text("x".repeat(200))]];
+        let err = chunk_rows(1, rows, 64).unwrap_err();
+        assert_eq!(err.code(), (crate::error::DOMAIN, 0x000A)); // WireEncode
+        assert!(err.to_string().contains("max_chunk_len"), "{}", err);
+    }
+
+    /// B10 error discipline: an unstreamable result is answered as an
+    /// ErrorResponse echoing the correlation id, and the same session keeps
+    /// serving further requests.
+    #[test]
+    fn oversized_result_gets_error_frame_and_session_survives() {
+        let huge_row: SqlExecutor = Box::new(|_| {
+            Ok(message::ResultSet {
+                columns: vec![message::ColumnDesc {
+                    name: "v".to_string(),
+                    decl_type: None,
+                }],
+                rows: vec![vec![Value::Text("x".repeat(4096))]],
+                rows_affected: 0,
+            })
+        });
+
+        let raw = proto::encode_frame(
+            message::MessageType::SqlRequest as u16,
+            &message::encode_sql_request(&message::SqlRequest {
+                request_id: 11,
+                sql: "select big".to_string(),
+            }),
+            u32::MAX,
+        )
+        .unwrap();
+        let (frame, _) = proto::decode_frame(&raw, u32::MAX).unwrap().unwrap();
+        // Budget far below the single 4 KiB row: no chunk can ever hold it.
+        let replies = handle_frame(frame, &huge_row, 64).unwrap();
+        assert_eq!(replies.len(), 1);
+        assert_eq!(replies[0].0, message::MessageType::ErrorResponse);
+        let err = message::decode_error_response(&replies[0].1).unwrap();
+        assert_eq!(err.request_id, 11);
+        assert_eq!(err.code_pair(), (crate::error::DOMAIN, 0x000A));
+
+        // The session-level handler returned Ok, so the loop continues; a
+        // follow-up request against the same connection is served normally.
+        let raw = proto::encode_frame(
+            message::MessageType::SqlRequest as u16,
+            &message::encode_sql_request(&message::SqlRequest {
+                request_id: 12,
+                sql: "select small".to_string(),
+            }),
+            u32::MAX,
+        )
+        .unwrap();
+        let (frame, _) = proto::decode_frame(&raw, u32::MAX).unwrap().unwrap();
+        let replies = handle_frame(frame, &huge_row, u32::MAX).unwrap();
+        assert_eq!(replies[0].0, message::MessageType::ResultSchema);
     }
 
     /// Full session over in-memory pipes: handshake then one exchange, then

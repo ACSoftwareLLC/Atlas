@@ -35,6 +35,8 @@ tested; from here the table is append-only.
 | `0x0008` | `Config` | configuration rejected at startup (B2, milestone 1.10) |
 | `0x0009` | `UnsupportedRequest` | request message type not supported by this build (B5, ADR-0008 §2) |
 | `0x000A` | `WireEncode` | value/payload not representable on the wire (B5) |
+| `0x000B` | `Catalog` | catalog-subsystem failure outside statement execution — load/persist/reconcile at startup (B10) |
+| `0x000C` | `Storage` | storage-engine failure raised directly by node wiring, outside statement execution (B10) |
 
 ### `0x0200` · atlas-sql
 

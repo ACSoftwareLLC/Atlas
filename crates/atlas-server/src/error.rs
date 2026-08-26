@@ -79,6 +79,18 @@ pub enum Error {
     /// encoder (`0x0100/0x000A`, appended by B5).
     #[error("wire encode failed: {0}")]
     WireEncode(String),
+
+    /// A catalog-subsystem failure outside statement execution — loading,
+    /// persisting, or reconciling the projection at startup (`0x0100/0x000B`,
+    /// appended by B10).
+    #[error("catalog failure: {0}")]
+    Catalog(String),
+
+    /// A storage-engine failure raised directly by node wiring (startup
+    /// reconciliation truth-gathering), outside statement execution
+    /// (`0x0100/0x000C`, appended by B10).
+    #[error("storage failure: {0}")]
+    Storage(String),
 }
 
 impl Error {
@@ -99,6 +111,8 @@ impl Error {
             Self::Config(_) => 0x0008,
             Self::UnsupportedRequest(_) => 0x0009,
             Self::WireEncode(_) => 0x000A,
+            Self::Catalog(_) => 0x000B,
+            Self::Storage(_) => 0x000C,
         };
         (DOMAIN, subcode)
     }
@@ -135,6 +149,8 @@ mod tests {
             (Error::Config("bind_port out of range".to_string()), 0x0008),
             (Error::UnsupportedRequest("type 99".to_string()), 0x0009),
             (Error::WireEncode("variant 9".to_string()), 0x000A),
+            (Error::Catalog("load failed".to_string()), 0x000B),
+            (Error::Storage("scan failed".to_string()), 0x000C),
         ]
     }
 
