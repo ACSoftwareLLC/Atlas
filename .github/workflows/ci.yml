@@ -23,8 +23,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # rust-toolchain.toml pins the exact version; rustup resolves it.
-      - uses: dtolnay/rust-toolchain@stable
+      # Must match rust-toolchain.toml's pinned version AND carry the
+      # components here: installing `@stable` instead causes rustup to
+      # auto-install the pinned channel separately with the default
+      # profile, which lacks cargo-fmt/clippy (seen live in run 32929981189).
+      - uses: dtolnay/rust-toolchain@1.97.1
         with:
           components: rustfmt, clippy
 
