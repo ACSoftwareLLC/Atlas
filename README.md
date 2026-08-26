@@ -7,9 +7,12 @@ one-node "cluster"; distribution slots in behind interfaces from day one.
 
 ## Status
 
-Early. Milestone 1 (foundations) is in flight; the roadmap lives in
-[TODO.md](TODO.md) (feature backlog) and
-[MILESTONES.md](MILESTONES.md) (working plan). Accepted decisions are in
+A single-node walking skeleton is working end-to-end: SQL subset
+(CREATE TABLE / INSERT / SELECT … WHERE) over TCP via the CLI or the wire
+protocol, durable across restart, with catalog persistence and a test
+harness shipped. Distribution, files-as-tables, and the object store are
+still ahead per the roadmap ([TODO.md](TODO.md) feature backlog,
+[MILESTONES.md](MILESTONES.md) working plan). Accepted decisions are in
 [docs/adr/](docs/adr/README.md) and are binding — supersede, don't rewrite.
 
 ## Getting started

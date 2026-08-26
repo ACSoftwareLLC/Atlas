@@ -11,10 +11,12 @@ one-node "cluster"; distribution slots in behind interfaces from day one.
 - [MILESTONES.md](MILESTONES.md) — the working plan: 8 milestones, numbered
   steps (`X.Y`), dependency-ordered, exit criteria per milestone. Reference
   step numbers in commits, PRs, and doc comments (the codebase already does).
-- Status: milestone 1 (foundations) not started — the repo is docs-only
-  (no `crates/`, no workspace manifest yet). ADRs 1–5 accepted (the five
-  foundational decisions); ADRs 6–9 accepted as pre-implementation
-  gap-fills from the 2026-08-24 design review.
+- Status: milestones 1–2 implemented through batch B10 — the single-node
+  walking skeleton works end-to-end (CREATE TABLE → INSERT → SELECT … WHERE
+  over TCP via the CLI or wire protocol, durable across restart). Remaining
+  for milestone-2 exit: B11 (E2E/crash-recovery/demo/CI wiring; steps
+  2.15–2.17). ADRs 0001–0010 accepted (ADR-0010 = executor concurrency
+  model).
 
 ## Authority on decisions
 
@@ -58,18 +60,17 @@ crates/atlas-sql       lexer, parser, planner, executor (SQLite dialect)
 crates/atlas-catalog   databases/tables/columns, buckets, object registry
 crates/atlas-objstore  blob store: PUT/GET/DELETE/LIST, integrity, compression
 crates/atlas-dist      membership, RPC, routing, replication (milestone 6+)
+crates/atlas-cli       client CLI: connect, run SQL, render tables
 docs/adr/              decision records
 ```
 
-`atlas-cli` is planned but not yet scaffolded.
-
 ## Commands
 
-Standard Cargo workspace once the root manifest lands (milestone 1.6/1.7):
+Standard Cargo workspace:
 
 ```
 cargo build / cargo test        # or cargo nextest
-cargo clippy --all-targets      # warnings are denied in CI (planned)
+cargo clippy --all-targets      # warnings are denied in CI
 cargo fmt
 cargo deny check                # licenses + advisories
 ```
