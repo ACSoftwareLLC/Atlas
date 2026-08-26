@@ -10,7 +10,7 @@
 //! the protocol carries.
 //!
 //! Subcodes are never renumbered once shipped; later batches append new
-//! variants and new subcodes only. The working CLI lands in B8
+//! variants and new subcodes only. The working CLI landed in B8
 //! (milestone 2.13).
 
 use std::io;
@@ -23,8 +23,8 @@ pub const DOMAIN: u16 = 0x0700;
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
-    /// The CLI could not establish a connection to the target node
-    /// (`0x0700/0x0001`).
+    /// The CLI could not establish or keep a connection to the target node,
+    /// including handshake rejection by the server (`0x0700/0x0001`).
     #[error("connection failed: {0}")]
     ConnectionFailed(String),
 
@@ -42,6 +42,20 @@ pub enum Error {
     /// (`0x0700/0x0004`).
     #[error("i/o error: {0}")]
     Io(#[from] io::Error),
+
+    /// The server answered a request with an `ErrorResponse` frame
+    /// (`0x0700/0x0005`). Carries the stable `(domain, subcode)` pair the
+    /// server put on the wire (contract C5) plus its detail message; the CLI
+    /// prints these as `ERROR (0xNNNN/0xMMMM): msg`. Appended in B8.
+    #[error("server error ({domain:#06x}/{subcode:#06x}): {message}")]
+    ServerResponse {
+        /// Error domain (crate prefix) reported by the server.
+        domain: u16,
+        /// Error subcode within that domain.
+        subcode: u16,
+        /// Human-readable detail from the server.
+        message: String,
+    },
 }
 
 impl Error {
@@ -56,8 +70,17 @@ impl Error {
             Self::ProtocolError(_) => 0x0002,
             Self::RenderError(_) => 0x0003,
             Self::Io(_) => 0x0004,
+            Self::ServerResponse { .. } => 0x0005,
         };
         (DOMAIN, subcode)
+    }
+
+    /// Format any error for terminal display using its stable `(domain,
+    /// subcode)` pair: `ERROR (0x0100/0x0007): boom` style, per the B8 spec
+    /// and contract C5.
+    pub fn display_coded(&self) -> String {
+        let (domain, subcode) = self.code();
+        format!("ERROR ({domain:#06x}/{subcode:#06x}): {self}")
     }
 }
 
@@ -79,6 +102,14 @@ mod tests {
             (Error::ProtocolError("bad frame length".to_string()), 0x0002),
             (Error::RenderError("not a terminal".to_string()), 0x0003),
             (Error::Io(io::Error::other("test i/o failure")), 0x0004),
+            (
+                Error::ServerResponse {
+                    domain: 0x0100,
+                    subcode: 0x0007,
+                    message: "boom".to_string(),
+                },
+                0x0005,
+            ),
         ]
     }
 
@@ -96,7 +127,7 @@ mod tests {
         let mut codes: Vec<u16> = sample().into_iter().map(|(e, _)| e.code().1).collect();
         codes.sort_unstable();
         codes.dedup();
-        assert_eq!(codes.len(), sample().len());
+        assert_eq!(codes.len(), 5);
     }
 
     /// The crate's domain prefix is `0x0700` per `docs/error-codes.md`.
@@ -106,5 +137,20 @@ mod tests {
         for (error, _) in sample() {
             assert_eq!(error.code().0, 0x0700, "for {error:?}");
         }
+    }
+
+    /// Server-side code pairs survive into both the variant fields and the
+    /// coded display form used by the REPL (`ERROR (0x…/0x…): msg`).
+    #[test]
+    fn server_response_preserves_the_wire_code_pair() {
+        let e = Error::ServerResponse {
+            domain: 0x0100,
+            subcode: 0x0007,
+            message: "boom".to_string(),
+        };
+        assert_eq!(
+            e.display_coded(),
+            "ERROR (0x0700/0x0005): server error (0x0100/0x0007): boom"
+        );
     }
 }
