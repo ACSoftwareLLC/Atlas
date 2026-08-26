@@ -1,0 +1,51 @@
+# CI gate for milestones 1–2 (batches/m1-m2).
+# TODO(B11, milestone 2.17): add cargo-deny once deny.toml is validated
+# against a live registry (local gate meanwhile: `just lint` → `cargo deny check`);
+# also flip docs to RUSTDOCFLAGS="-D warnings" once the pre-existing
+# broken intra-doc-link warnings in atlas-sql/atlas-storage are cleaned up.
+name: CI
+
+on:
+  push:
+    branches: [main, "batches/**"]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  ci:
+    name: fmt / clippy / build / test / doc
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # rust-toolchain.toml pins the exact version; rustup resolves it.
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Formatting
+        run: cargo fmt --all --check
+
+      - name: Clippy (-D warnings)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Build
+        run: cargo build --workspace
+
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@cargo-nextest
+
+      - name: Test
+        run: cargo nextest run --workspace
+
+      # Warnings not denied yet: pre-existing intra-doc-link warnings
+      # (see TODO at top); flip to RUSTDOCFLAGS="-D warnings" in B11.
+      - name: Docs
+        run: cargo doc --no-deps
