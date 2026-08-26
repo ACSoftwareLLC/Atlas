@@ -65,6 +65,34 @@ pub enum Error {
     /// wrapping the underlying I/O error where natural (`0x0300/0x0009`).
     #[error("i/o error: {0}")]
     Io(#[from] io::Error),
+
+    /// A logical name failed validation — empty, charset violation
+    /// (M2 storage layout allows `[A-Za-z0-9_-]` only), path traversal
+    /// attempt, or a column name colliding with a `rowid` alias
+    /// (`0x0300/0x000A`, appended in B3).
+    #[error("invalid name: {0}")]
+    InvalidName(String),
+
+    /// The named table has no partition in this engine — scan, insert,
+    /// drop, or snapshot against an unknown table (`0x0300/0x000B`,
+    /// appended in B3).
+    #[error("table not found: {0}")]
+    TableNotFound(String),
+
+    /// [`CREATE TABLE`](crate::Engine::create_table) named an existing
+    /// table (`0x0300/0x000C`, appended in B3).
+    #[error("duplicate table: {0}")]
+    DuplicateTable(String),
+
+    /// The named database directory does not exist under the engine's
+    /// data directory (`0x0300/0x000D`, appended in B3).
+    #[error("database not found: {0}")]
+    DatabaseNotFound(String),
+
+    /// An inserted row's width did not match the table's column count
+    /// (`0x0300/0x000E`, appended in B3).
+    #[error("row arity mismatch: {0}")]
+    RowArity(String),
 }
 
 impl Error {
@@ -84,6 +112,11 @@ impl Error {
             Self::InvalidSchema(_) => 0x0007,
             Self::Corrupt(_) => 0x0008,
             Self::Io(_) => 0x0009,
+            Self::InvalidName(_) => 0x000A,
+            Self::TableNotFound(_) => 0x000B,
+            Self::DuplicateTable(_) => 0x000C,
+            Self::DatabaseNotFound(_) => 0x000D,
+            Self::RowArity(_) => 0x000E,
         };
         (DOMAIN, subcode)
     }
@@ -115,6 +148,14 @@ mod tests {
             (Error::InvalidSchema("no such affinity".to_string()), 0x0007),
             (Error::Corrupt("checksum mismatch".to_string()), 0x0008),
             (Error::Io(io::Error::other("test i/o failure")), 0x0009),
+            (Error::InvalidName("../etc/passwd".to_string()), 0x000A),
+            (Error::TableNotFound("readings".to_string()), 0x000B),
+            (Error::DuplicateTable("readings".to_string()), 0x000C),
+            (Error::DatabaseNotFound("metrics".to_string()), 0x000D),
+            (
+                Error::RowArity("3 values for 2-column table".to_string()),
+                0x000E,
+            ),
         ]
     }
 

@@ -9,13 +9,26 @@
 //! partition, per ADR-0001; SQLite's file format is the on-disk format
 //! per ADR-0005.
 //!
-//! Skeleton only in B0 (milestone 1.6); the trait and SQLite backend land
-//! in B3 (milestone 2.1, 2.5).
+//! Row sources follow [ADR-0010](../../../docs/adr/0010-executor-concurrency-model.md):
+//! sync, pull-based, batch-grain; every source is `Send + 'static` and owns
+//! its resources (`RowBatch`/[`Column`] live in this crate per C2 and are
+//! mirrored by `atlas-sql`'s operator interface).
+//!
+//! The trait and SQLite backend landed in B3 (milestone 2.1, 2.5; durability
+//! half of 2.14).
 
+pub mod engine;
 pub mod error;
+pub mod predicate;
+pub mod sqlite;
 pub mod value;
 
+pub use engine::{
+    Column, Engine, InputRow, QueryResult, RowBatch, RowSource, Snapshot, TableSchema,
+};
 pub use error::{Error, Result};
+pub use predicate::{Cmp, Predicate};
+pub use sqlite::SqliteEngine;
 pub use value::{Affinity, StorageClass, Value};
 
 /// This crate's name, as addressed in logs and diagnostics.
