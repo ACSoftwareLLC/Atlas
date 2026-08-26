@@ -67,8 +67,6 @@ static NODE_SEQ: AtomicUsize = AtomicUsize::new(1);
 pub struct NodeHandle {
     /// `None` once shutdown ran (explicitly or through [`Drop`]).
     server: Option<Server>,
-    /// Set when shutdown already completed, so [`Drop`] can skip rework.
-    stopped: bool,
     /// The address actually bound (ephemeral port resolved).
     addr: SocketAddr,
     /// Diagnostic id handed to the config; appears in panic messages.
@@ -132,7 +130,6 @@ impl NodeHandle {
                 );
             }
         }
-        self.stopped = true;
         if !thread::panicking() {
             assert_port_released(self.addr);
         }
@@ -192,7 +189,6 @@ pub fn start_node(overrides: impl FnOnce(&mut Config)) -> NodeHandle {
 
     let handle = NodeHandle {
         server: Some(server),
-        stopped: false,
         addr,
         node_id,
         _data_dir: data_dir,
