@@ -34,6 +34,12 @@ pub struct Config {
     pub peers: Vec<String>,
     /// Logging configuration (milestone 1.11).
     pub log: LogConfig,
+    /// Maximum ATLP frame length in bytes; enforced before allocation per
+    /// ADR-0008 §3 (default 16 MiB).
+    pub max_frame_len: u32,
+    /// Maximum chunk payload in bytes for streamed transfers per ADR-0008
+    /// §4 (default 1 MiB).
+    pub max_chunk_len: u32,
 }
 
 /// Logging configuration (milestone 1.11).
@@ -67,6 +73,8 @@ impl Default for Config {
             node_id: "node-1".to_string(),
             peers: Vec::new(),
             log: LogConfig::default(),
+            max_frame_len: crate::proto::DEFAULT_MAX_FRAME_LEN,
+            max_chunk_len: crate::proto::DEFAULT_CHUNK_LEN,
         }
     }
 }
@@ -134,6 +142,20 @@ impl Config {
         }
 
         // `bind_port` is a u16 already; `0` is explicitly allowed.
+        // Protocol limits (ADR-0008 §3/§4) must be positive and ordered so a
+        // chunk always fits inside one frame.
+        if self.max_frame_len == 0 {
+            return Err(Error::Config("max_frame_len must be non-zero".to_string()));
+        }
+        if self.max_chunk_len == 0 {
+            return Err(Error::Config("max_chunk_len must be non-zero".to_string()));
+        }
+        if self.max_chunk_len > self.max_frame_len {
+            return Err(Error::Config(format!(
+                "max_chunk_len {} exceeds max_frame_len {}",
+                self.max_chunk_len, self.max_frame_len
+            )));
+        }
         Ok(())
     }
 }
@@ -170,6 +192,37 @@ mod tests {
             ..Config::default()
         };
         cfg.validate().unwrap();
+    }
+
+    /// Protocol-limit defaults follow ADR-0008 §3/§4.
+    #[test]
+    fn protocol_limit_defaults_match_adr_0008() {
+        let cfg = Config::default();
+        cfg.validate().unwrap();
+        assert_eq!(cfg.max_frame_len, 16 * 1024 * 1024);
+        assert_eq!(cfg.max_chunk_len, 1024 * 1024);
+    }
+
+    #[test]
+    fn zero_or_inverted_protocol_limits_are_rejected() {
+        let zero_frame = Config {
+            max_frame_len: 0,
+            ..Config::default()
+        };
+        assert!(matches!(zero_frame.validate(), Err(Error::Config(_))));
+
+        let zero_chunk = Config {
+            max_chunk_len: 0,
+            ..Config::default()
+        };
+        assert!(matches!(zero_chunk.validate(), Err(Error::Config(_))));
+
+        let inverted = Config {
+            max_frame_len: 1024,
+            max_chunk_len: 2048,
+            ..Config::default()
+        };
+        assert!(matches!(inverted.validate(), Err(Error::Config(_))));
     }
 
     #[test]

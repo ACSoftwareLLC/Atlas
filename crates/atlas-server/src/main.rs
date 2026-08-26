@@ -1,13 +1,19 @@
-//! Atlas node binary (milestone 1.6 skeleton).
+//! Atlas node binary (milestones 1.6 + 2.11/2.12 shell).
 //!
-//! Thin shell over the `atlas-server` library crate; prints the node name
-//! and version and exits. Real startup — config load (1.10), tracing
-//! subscriber (1.11), listener + session loop (2.11/2.12) — lands in
-//! B2/B5/B10.
+//! Thin shell over the `atlas-server` library crate: load and validate
+//! config (`--config <path>`, defaults ← `atlas.toml` ← `ATLAS_*` env),
+//! initialize logging, then serve ATLP on the configured address with the
+//! B5 stub executor until the process is terminated (Ctrl-C / SIGINT uses
+//! the OS default disposition). Real query execution lands in B10; the
+//! library API ([`atlas_server::Server`]) is what tests and the harness
+//! embed.
 
 use std::path::PathBuf;
 
-use atlas_server::{config::Config, logging::init_logging};
+use atlas_server::{
+    EchoExecutor, config::Config, listener::Server, logging::init_logging, session::SqlExecutor,
+};
+use std::net::SocketAddr;
 
 fn main() {
     let config_path = parse_args_for_config();
@@ -25,15 +31,34 @@ fn main() {
         std::process::exit(2);
     }
 
+    let addr = SocketAddr::new(cfg.bind_addr, cfg.bind_port);
+    let executor: SqlExecutor = Box::new(|sql| Ok(EchoExecutor::execute(sql)));
+
+    let server = match Server::bind(addr, cfg.max_frame_len, cfg.max_chunk_len, executor) {
+        Ok(server) => server,
+        Err(e) => {
+            tracing::error!(error = %e, "failed to start listener");
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
+    };
+
     tracing::info!(
         atlas_version = env!("CARGO_PKG_VERSION"),
-        bind_addr = %cfg.bind_addr,
-        bind_port = cfg.bind_port,
-        data_dir = %cfg.data_dir.display(),
+        addr = %server.local_addr(),
         node_id = %cfg.node_id,
-        peers = ?cfg.peers,
-        "atlas-server starting (shell only; listener lands in B5)"
+        data_dir = %cfg.data_dir.display(),
+        max_frame_len = cfg.max_frame_len,
+        max_chunk_len = cfg.max_chunk_len,
+        "atlas-server listening (B5 stub executor; real execution lands in B10)"
     );
+
+    // Park forever: sessions run on their own threads and Ctrl-C terminates
+    // via the OS default SIGINT disposition. Embedders (harness, tests) drive
+    // `Server` directly instead of running this binary.
+    loop {
+        std::thread::park();
+    }
 }
 
 fn parse_args_for_config() -> Option<PathBuf> {
