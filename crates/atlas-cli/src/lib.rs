@@ -6,13 +6,24 @@
 //! renders aligned result tables, and provides dot-commands
 //! (`.quit`, `.tables`) with line editing and history.
 //!
-//! Skeleton only in B0 (milestone 1.6); the working CLI lands in B8
-//! (milestone 2.13). No binary target is shipped yet — it arrives
-//! with B8.
+//! The working CLI landed in B8 (milestone 2.13): argument parsing
+//! ([`args`]), the client connection ([`client`]), result rendering
+//! ([`render`]), and the interactive loop ([`repl`]). The binary target is
+//! `atlas` (`src/main.rs`); the library stays embeddable so tests drive the
+//! same connect + send + render path the REPL uses.
+//!
+//! Runs against the B5 stub server today; real query wiring arrives in B10
+//! (Wave 3).
 
+pub mod args;
+pub mod client;
 pub mod error;
+pub mod render;
+pub mod repl;
 
+pub use client::{ConnectOptions, Connection, SqlResult};
 pub use error::{Error, Result};
+pub use render::{render_result_set, render_table};
 
 /// This crate's name, as addressed in logs and diagnostics.
 pub const NAME: &str = "atlas-cli";

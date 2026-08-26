@@ -12,3 +12,14 @@ workspace = true
 
 [dependencies]
 thiserror.workspace = true
+# B8 (milestone 2.13): argument parsing, line editing/history, the C4 codec
+# consumed as a library per `docs/BATCHES.md`, and C1 values for rendering.
+clap.workspace = true
+reedline.workspace = true
+atlas-server.workspace = true
+atlas-storage.workspace = true
+
+# The `atlas` binary (milestone 2.13); the library stays embeddable for tests.
+[[bin]]
+name = "atlas"
+path = "src/main.rs"

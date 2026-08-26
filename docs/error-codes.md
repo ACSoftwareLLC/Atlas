@@ -115,3 +115,4 @@ tested; from here the table is append-only.
 | `0x0002` | `ProtocolError` | client-side ATLP codec rejected a server frame |
 | `0x0003` | `RenderError` | result set could not be rendered |
 | `0x0004` | `Io` | underlying I/O failure — stdio, socket, history |
+| `0x0005` | `ServerResponse` | server answered a request with an ErrorResponse frame; carries the wire `(domain, subcode)` pair (B8) |
