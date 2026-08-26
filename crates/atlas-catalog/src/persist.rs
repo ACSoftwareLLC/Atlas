@@ -1,5 +1,9 @@
 //! Persistence for the catalog projection.
 //!
+//! Batch B6 (milestone 2.10): the JSON file is the node-local catalog
+//! projection governed by
+//! [ADR-0009](../../../docs/adr/0009-catalog-truth-and-ddl-atomicity.md).
+//!
 //! The catalog is stored as JSON at `<data_dir>/catalog.json`.
 //! Writes are atomic (temp file + rename) to avoid torn state; corrupt
 //! persisted state fails fast with [`Error::Corrupt`].
@@ -63,6 +67,9 @@ fn atomic_write(dest: &Path, bytes: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
+// Deterministic temp name (`<dest>.tmp`, i.e. `catalog.json.tmp`) assumes a
+// single writer per data_dir (the node process owns catalog writes); two
+// concurrent writers would collide on this path.
 fn tmp_path(dest: &Path) -> PathBuf {
     let mut p = dest.as_os_str().to_owned();
     p.push(".tmp");
@@ -127,6 +134,13 @@ mod tests {
                         rowid_alias: false,
                     },
                     ColumnDef {
+                        name: "value".to_string(),
+                        affinity: Affinity::Real,
+                        not_null: false,
+                        primary_key: false,
+                        rowid_alias: false,
+                    },
+                    ColumnDef {
                         name: "payload".to_string(),
                         affinity: Affinity::Blob,
                         not_null: false,
@@ -148,6 +162,28 @@ mod tests {
         store(dir.path(), &c1).unwrap();
         let c2 = load(dir.path()).unwrap();
         assert_eq!(c1, c2);
+    }
+
+    #[test]
+    fn failed_write_leaves_previous_catalog_intact() {
+        let dir = tempfile::tempdir().unwrap();
+        let c1 = build_catalog();
+        store(dir.path(), &c1).unwrap();
+        let original = fs::read(dir.path().join(CATALOG_FILE)).unwrap();
+
+        // Block the deterministic temp path (`catalog.json.tmp`) with a
+        // directory so `atomic_write` fails opening its temp file. Unlike
+        // permission tricks this fails even when tests run as root.
+        fs::create_dir(dir.path().join("catalog.json.tmp")).unwrap();
+
+        let mut c2 = build_catalog();
+        c2.drop_database("analytics").unwrap();
+        let err = store(dir.path(), &c2).unwrap_err();
+        assert!(matches!(err, Error::PersistenceFailed(_)));
+
+        // Old bytes survive untouched and still load as the original catalog.
+        assert_eq!(fs::read(dir.path().join(CATALOG_FILE)).unwrap(), original);
+        assert_eq!(load(dir.path()).unwrap(), c1);
     }
 
     #[test]

@@ -3,7 +3,8 @@
 //! Milestone 2.10 / batch B6 defines the first persisted catalog.
 //! Per ADR-0009, managed-table *schema* is authoritative in the engine;
 //! the catalog holds a reconciled projection (this crate provides a pure
-//! reconciliation seam in `reconcile.rs`).
+//! reconciliation seam in `reconcile.rs`). Mutating APIs take `&mut self`
+//! (no interior mutability); callers serialize catalog access.
 
 use std::collections::BTreeMap;
 
