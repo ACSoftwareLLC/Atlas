@@ -50,6 +50,7 @@ tested; from here the table is append-only.
 | `0x0008` | `UnknownFunction` | function call names no known builtin |
 | `0x0009` | `InvalidUtf8` | SQL text bytes were not valid UTF-8 |
 | `0x000A` | `Other` | catch-all for executor failures |
+| `0x000B` | `Engine` | storage-engine operation failed while executing a statement; inner storage subcode preserved via source (B9) |
 
 ### `0x0300` · atlas-storage
 

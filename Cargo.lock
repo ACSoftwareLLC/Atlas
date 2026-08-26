@@ -61,6 +61,7 @@ name = "atlas-sql"
 version = "0.1.0"
 dependencies = [
  "atlas-storage",
+ "tempfile",
  "thiserror",
 ]
 

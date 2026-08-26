@@ -78,6 +78,12 @@ pub enum Error {
     #[error("invalid UTF-8 in SQL text")]
     InvalidUtf8,
 
+    /// An operation against the storage engine failed while executing a
+    /// statement; the storage error is preserved as `source`
+    /// (`0x0200/0x000B`, batch B9).
+    #[error("engine operation failed: {0}")]
+    Engine(#[from] atlas_storage::Error),
+
     /// Catch-all for executor failures with no more specific home yet
     /// (`0x0200/0x000A`).
     #[error("{0}")]
@@ -101,6 +107,9 @@ impl Error {
             Self::UndefinedColumn(_) => 0x0007,
             Self::UnknownFunction(_) => 0x0008,
             Self::InvalidUtf8 => 0x0009,
+            // NOTE(order): subcodes are append-only — 0x000B arrived after
+            // the 0x000A catch-all; match arms need not follow registry order.
+            Self::Engine(_) => 0x000B,
             Self::Other(_) => 0x000A,
         };
         (DOMAIN, subcode)
@@ -148,6 +157,10 @@ mod tests {
             (Error::UndefinedColumn("nope".to_string()), 0x0007),
             (Error::UnknownFunction("frobnicate".to_string()), 0x0008),
             (Error::InvalidUtf8, 0x0009),
+            (
+                Error::Engine(atlas_storage::Error::TableNotFound("t".to_string())),
+                0x000B,
+            ),
             (Error::Other("catch-all".to_string()), 0x000A),
         ]
     }
