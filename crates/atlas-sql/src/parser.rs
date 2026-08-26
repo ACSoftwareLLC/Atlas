@@ -30,11 +30,10 @@
 //! position — quote those when they are meant as names.
 //!
 //! Recognized-but-unsupported constructs (table-level constraints,
-//! `AUTOINCREMENT`, `DISTINCT`, function calls, `INSERT OR …`, and the
-//! boolean operators `AND`/`OR`, which arrive with the milestone 2.8
-//! evaluator) fail with [`Error::Unsupported`] so callers can distinguish
-//! "bad SQL" from "SQL we do not take yet"; everything malformed fails
-//! with [`Error::Parse`]. Per ADR-0006 this crate never evaluates anything.
+//! `AUTOINCREMENT`, `DISTINCT`, function calls, `INSERT OR …`) fail with
+//! [`Error::Unsupported`] so callers can distinguish "bad SQL" from "SQL we
+//! do not take yet"; everything malformed fails with [`Error::Parse`]. Per
+//! ADR-0006 this crate never evaluates anything.
 
 use atlas_storage::value::Value;
 
@@ -507,8 +506,11 @@ impl Parser {
 
     // ---- expressions ----------------------------------------------------
     //
-    // Precedence ladder, tightest at the bottom, mirroring SQLite:
-    //   NOT          (loosest)
+    // Precedence ladder, loosest at the top, mirroring SQLite
+    // (https://sqlite.org/lang_expr.html):
+    //   OR           (loosest)
+    //   AND
+    //   NOT
     //   comparisons  = != < <= > >=
     //   additive     + -
     //   multiplicative * / %
@@ -516,8 +518,34 @@ impl Parser {
     //   unary - +    atoms (tightest)
 
     fn expr(&mut self) -> Result<Expr> {
+        let mut lhs = self.and_expr()?;
+        while self.eat_keyword("OR") {
+            let rhs = self.and_expr()?;
+            lhs = Expr::BinaryOp {
+                op: BinaryOperator::Or,
+                lhs: Box::new(lhs),
+                rhs: Box::new(rhs),
+            };
+        }
+        Ok(lhs)
+    }
+
+    fn and_expr(&mut self) -> Result<Expr> {
+        let mut lhs = self.not_expr()?;
+        while self.eat_keyword("AND") {
+            let rhs = self.not_expr()?;
+            lhs = Expr::BinaryOp {
+                op: BinaryOperator::And,
+                lhs: Box::new(lhs),
+                rhs: Box::new(rhs),
+            };
+        }
+        Ok(lhs)
+    }
+
+    fn not_expr(&mut self) -> Result<Expr> {
         if self.eat_keyword("NOT") {
-            let inner = self.expr()?;
+            let inner = self.not_expr()?;
             Ok(Expr::UnaryOp {
                 op: UnaryOperator::Not,
                 expr: Box::new(inner),
@@ -530,20 +558,6 @@ impl Parser {
     fn comparison(&mut self) -> Result<Expr> {
         let mut lhs = self.additive()?;
         loop {
-            // Boolean operators land with the milestone 2.8 evaluator;
-            // reject them with a clear code wherever an expression could
-            // continue (WHERE clauses, VALUES rows, grouped expressions).
-            if matches!(self.cur_kind(), TokenKind::Ident { value, quoted: false }
-                if value.eq_ignore_ascii_case("AND") || value.eq_ignore_ascii_case("OR"))
-            {
-                let word = match self.cur_kind() {
-                    TokenKind::Ident { value, .. } => value.to_ascii_uppercase(),
-                    _ => unreachable!("guarded above"),
-                };
-                return self.unsupported(format!(
-                    "boolean operator {word} (planned for milestone 2.8)"
-                ));
-            }
             let op = match self.cur_kind() {
                 TokenKind::Punct(Punct::Eq) => BinaryOperator::Eq,
                 TokenKind::Punct(Punct::NotEq) => BinaryOperator::NotEq,
@@ -1126,10 +1140,79 @@ mod tests {
     }
 
     #[test]
-    fn boolean_operators_are_unsupported_until_step_2_8() {
-        let err = rejects("SELECT * FROM t WHERE a = 1 AND b = 2");
-        assert!(matches!(err, Error::Unsupported(ref m) if m.contains("AND")));
-        let err = rejects("SELECT * FROM t WHERE a = 1 OR b = 2");
-        assert!(matches!(err, Error::Unsupported(ref m) if m.contains("OR")));
+    fn boolean_operators_parse_with_sqlite_precedence() {
+        // OR is loosest, AND next; NOT binds tighter than comparisons.
+        // Shape checks pin the tree each spelling must produce.
+        let or_tree = |sql: &str| match parse(sql) {
+            Statement::Select {
+                where_: Some(Expr::BinaryOp { op, lhs, rhs }),
+                ..
+            } => (op, *lhs, *rhs),
+            other => panic!("expected select with binary WHERE, got {other:?}"),
+        };
+        let col = |name: &str| Expr::ColumnRef {
+            table: None,
+            name: name.to_owned(),
+        };
+
+        // a OR b AND c  ==  a OR (b AND c)
+        let (op, lhs, rhs) = or_tree("SELECT * FROM t WHERE a OR b AND c");
+        assert_eq!(op, BinaryOperator::Or);
+        assert_eq!(lhs, col("a"));
+        assert_eq!(
+            rhs,
+            Expr::BinaryOp {
+                op: BinaryOperator::And,
+                lhs: Box::new(col("b")),
+                rhs: Box::new(col("c")),
+            }
+        );
+
+        // (a OR b) AND c keeps the explicit grouping.
+        let (op, lhs, rhs) = or_tree("SELECT * FROM t WHERE (a OR b) AND c");
+        assert_eq!(op, BinaryOperator::And);
+        assert_eq!(
+            lhs,
+            Expr::BinaryOp {
+                op: BinaryOperator::Or,
+                lhs: Box::new(col("a")),
+                rhs: Box::new(col("b")),
+            }
+        );
+        assert_eq!(rhs, col("c"));
+
+        // AND chains left-associate: a AND b AND c.
+        let (_, lhs, _) = or_tree("SELECT * FROM t WHERE a AND b AND c");
+        assert_eq!(
+            lhs,
+            Expr::BinaryOp {
+                op: BinaryOperator::And,
+                lhs: Box::new(col("a")),
+                rhs: Box::new(col("b")),
+            }
+        );
+
+        // NOT binds tighter than AND: NOT a = 1 AND b  ==  (NOT (a = 1)) AND b.
+        let (op, lhs, _) = or_tree("SELECT * FROM t WHERE NOT a = 1 AND b");
+        assert_eq!(op, BinaryOperator::And);
+        assert_eq!(
+            lhs,
+            Expr::UnaryOp {
+                op: UnaryOperator::Not,
+                expr: Box::new(Expr::BinaryOp {
+                    op: BinaryOperator::Eq,
+                    lhs: Box::new(col("a")),
+                    rhs: Box::new(Expr::Literal(Value::Integer(1))),
+                }),
+            }
+        );
+    }
+
+    #[test]
+    fn boolean_operator_statements_round_trip() {
+        let stmt = parse_statement("INSERT INTO t VALUES (1 AND 2), (a OR NOT b)").expect("parses");
+        let printed = stmt.to_string();
+        assert_eq!(printed, "INSERT INTO t VALUES (1 AND 2), (a OR NOT b)");
+        assert_eq!(parse_statement(&printed).expect("re-parses"), stmt);
     }
 }

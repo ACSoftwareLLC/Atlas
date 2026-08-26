@@ -13,3 +13,8 @@ workspace = true
 [dependencies]
 thiserror.workspace = true
 atlas-storage.workspace = true
+
+[dev-dependencies]
+# Real-file engine tests (B9 DoD: in-process create/insert/select through the
+# SQLite backend without TCP); same major as atlas-catalog's dev-dep.
+tempfile = "3.22"

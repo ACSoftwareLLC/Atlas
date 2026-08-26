@@ -9,16 +9,24 @@
 //! way around.
 //!
 //! Batch B4 (milestone 2.6–2.7) delivered the hand-written
-//! [`lexer`] and [`parser`] plus the C3 [`ast`]; the planner,
-//! evaluator, and executor land in B9 (2.8–2.9).
+//! [`lexer`] and [`parser`] plus the C3 [`ast`]; batch B9 (2.8–2.9)
+//! delivered the SQLite-exact expression evaluator ([`eval`]), the sync
+//! batch-grain operator chain ([`executor`], per ADR-0010), and the
+//! statement glue ([`exec_sql`]).
 
 pub mod ast;
 pub mod error;
+pub mod eval;
+pub mod exec_sql;
+pub mod executor;
 pub mod lexer;
 pub mod parser;
 
 pub use ast::{BinaryOperator, ColumnDef, Expr, SelectItem, Statement, TableRef, UnaryOperator};
 pub use error::{Error, Result};
+pub use eval::{CompiledExpr, InputSchema};
+pub use exec_sql::{DEFAULT_DATABASE, ExecOut, ResultSet, execute, execute_in};
+pub use executor::{FilterExec, ProjectExec, ProjectItem, ScanExec};
 pub use lexer::{Punct, Token, TokenKind, tokenize};
 pub use parser::parse_statement;
 

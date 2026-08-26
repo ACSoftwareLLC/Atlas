@@ -135,9 +135,9 @@ pub enum Expr {
         /// Column name.
         name: String,
     },
-    /// A binary operation: comparisons, arithmetic, or `||` concatenation.
-    /// Boolean `AND`/`OR` arrive with the milestone 2.8 evaluator work and
-    /// are rejected until then.
+    /// A binary operation: comparisons, arithmetic, `||` concatenation,
+    /// or boolean `AND`/`OR` (evaluated with SQLite's three-valued logic
+    /// by the milestone 2.8 evaluator).
     BinaryOp {
         /// The operator.
         op: BinaryOperator,
@@ -185,6 +185,10 @@ pub enum BinaryOperator {
     Mod,
     /// `||` string concatenation.
     Concat,
+    /// Boolean conjunction (`AND`), three-valued per SQLite.
+    And,
+    /// Boolean disjunction (`OR`), three-valued per SQLite.
+    Or,
 }
 
 /// Unary operators in the B4 subset.
@@ -199,14 +203,17 @@ pub enum UnaryOperator {
 
 impl BinaryOperator {
     /// Binding strength for pretty-printing; higher binds tighter. Matches
-    /// SQLite's precedence order: comparisons < additive < multiplicative <
-    /// concatenation.
+    /// SQLite's precedence order (https://sqlite.org/lang_expr.html):
+    /// `OR` < `AND` < comparisons < additive < multiplicative <
+    /// concatenation; unary operators bind tighter still.
     fn precedence(self) -> u8 {
         match self {
-            Self::Eq | Self::NotEq | Self::Lt | Self::LtEq | Self::Gt | Self::GtEq => 1,
-            Self::Add | Self::Sub => 2,
-            Self::Mul | Self::Div | Self::Mod => 3,
-            Self::Concat => 4,
+            Self::Or => 1,
+            Self::And => 2,
+            Self::Eq | Self::NotEq | Self::Lt | Self::LtEq | Self::Gt | Self::GtEq => 3,
+            Self::Add | Self::Sub => 4,
+            Self::Mul | Self::Div | Self::Mod => 5,
+            Self::Concat => 6,
         }
     }
 
@@ -224,14 +231,17 @@ impl BinaryOperator {
             Self::Div => "/",
             Self::Mod => "%",
             Self::Concat => "||",
+            Self::And => "AND",
+            Self::Or => "OR",
         }
     }
 }
 
 impl UnaryOperator {
     /// Binding strength for pretty-printing: unary operators bind tighter
-    /// than every binary operator.
-    const PRECEDENCE: u8 = 5;
+    /// than every binary operator (SQLite puts `NOT` between `AND` and the
+    /// comparison operators; see [`BinaryOperator::precedence`]).
+    const PRECEDENCE: u8 = 7;
 
     fn as_str(self) -> &'static str {
         match self {
