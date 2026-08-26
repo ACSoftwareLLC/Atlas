@@ -66,6 +66,19 @@ pub enum Error {
     /// 1.10) fail-fast validation (`0x0100/0x0008`).
     #[error("invalid configuration: {0}")]
     Config(String),
+
+    /// A request frame arrived with a message type this build does not
+    /// support; answered per ADR-0008 §2 with an `ErrorResponse` carrying
+    /// this code and the echoed `request_id` (`0x0100/0x0009`, appended by
+    /// B5).
+    #[error("unsupported request: {0}")]
+    UnsupportedRequest(String),
+
+    /// A value or payload could not be represented on the wire — e.g. a
+    /// [`atlas_storage::value::Value`] variant newer than this build's ATLP
+    /// encoder (`0x0100/0x000A`, appended by B5).
+    #[error("wire encode failed: {0}")]
+    WireEncode(String),
 }
 
 impl Error {
@@ -84,6 +97,8 @@ impl Error {
             Self::Shutdown(_) => 0x0006,
             Self::Session(_) => 0x0007,
             Self::Config(_) => 0x0008,
+            Self::UnsupportedRequest(_) => 0x0009,
+            Self::WireEncode(_) => 0x000A,
         };
         (DOMAIN, subcode)
     }
@@ -118,6 +133,8 @@ mod tests {
             (Error::Shutdown("interrupted".to_string()), 0x0006),
             (Error::Session("no session".to_string()), 0x0007),
             (Error::Config("bind_port out of range".to_string()), 0x0008),
+            (Error::UnsupportedRequest("type 99".to_string()), 0x0009),
+            (Error::WireEncode("variant 9".to_string()), 0x000A),
         ]
     }
 
