@@ -8,12 +8,19 @@
 //! `atlas-storage` for the `Value` vocabulary (C1) and never the other
 //! way around.
 //!
-//! Skeleton only in B0 (milestone 1.6); the lexer/parser land in B4
-//! (milestone 2.6–2.7) and the evaluator/executor in B9 (2.8–2.9).
+//! Batch B4 (milestone 2.6–2.7) delivered the hand-written
+//! [`lexer`] and [`parser`] plus the C3 [`ast`]; the planner,
+//! evaluator, and executor land in B9 (2.8–2.9).
 
+pub mod ast;
 pub mod error;
+pub mod lexer;
+pub mod parser;
 
+pub use ast::{BinaryOperator, ColumnDef, Expr, SelectItem, Statement, TableRef, UnaryOperator};
 pub use error::{Error, Result};
+pub use lexer::{Punct, Token, TokenKind, tokenize};
+pub use parser::parse_statement;
 
 /// This crate's name, as addressed in logs and diagnostics.
 pub const NAME: &str = "atlas-sql";

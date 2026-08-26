@@ -12,3 +12,4 @@ workspace = true
 
 [dependencies]
 thiserror.workspace = true
+atlas-storage.workspace = true
