@@ -33,6 +33,8 @@ tested; from here the table is append-only.
 | `0x0006` | `Shutdown` | shutdown requested or interrupted abnormally |
 | `0x0007` | `Session` | session-level failure not attributable to framing or I/O |
 | `0x0008` | `Config` | configuration rejected at startup (B2, milestone 1.10) |
+| `0x0009` | `UnsupportedRequest` | request message type not supported by this build (B5, ADR-0008 §2) |
+| `0x000A` | `WireEncode` | value/payload not representable on the wire (B5) |
 
 ### `0x0200` · atlas-sql
 

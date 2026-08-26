@@ -16,6 +16,8 @@ figment.workspace = true
 serde.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+# C1 value vocabulary for ATLP result payloads (ADR-0002 values rule).
+atlas-storage.workspace = true
 
 [dev-dependencies]
 tempfile = "3.13"
