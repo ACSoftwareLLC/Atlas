@@ -11,10 +11,12 @@ one-node "cluster"; distribution slots in behind interfaces from day one.
 - [MILESTONES.md](MILESTONES.md) — the working plan: 8 milestones, numbered
   steps (`X.Y`), dependency-ordered, exit criteria per milestone. Reference
   step numbers in commits, PRs, and doc comments (the codebase already does).
-- Status: milestone 1 (foundations) not started — the repo is docs-only
-  (no `crates/`, no workspace manifest yet). ADRs 1–5 accepted (the five
-  foundational decisions); ADRs 6–9 accepted as pre-implementation
-  gap-fills from the 2026-08-24 design review.
+- Status: milestones 1–2 complete — the single-node walking skeleton works
+  end-to-end (CREATE TABLE → INSERT → SELECT … WHERE over TCP via the CLI or
+  wire protocol, durable across restart and across kill -9 crash recovery),
+  with E2E/crash-recovery suites, `just demo`, and CI wiring shipped (batch
+  B11). Distribution and object storage are milestone 3+ per [TODO.md](TODO.md).
+  ADRs 0001–0010 accepted (ADR-0010 = executor concurrency model).
 
 ## Authority on decisions
 
@@ -58,18 +60,17 @@ crates/atlas-sql       lexer, parser, planner, executor (SQLite dialect)
 crates/atlas-catalog   databases/tables/columns, buckets, object registry
 crates/atlas-objstore  blob store: PUT/GET/DELETE/LIST, integrity, compression
 crates/atlas-dist      membership, RPC, routing, replication (milestone 6+)
+crates/atlas-cli       client CLI: connect, run SQL, render tables
 docs/adr/              decision records
 ```
 
-`atlas-cli` is planned but not yet scaffolded.
-
 ## Commands
 
-Standard Cargo workspace once the root manifest lands (milestone 1.6/1.7):
+Standard Cargo workspace:
 
 ```
 cargo build / cargo test        # or cargo nextest
-cargo clippy --all-targets      # warnings are denied in CI (planned)
+cargo clippy --all-targets      # warnings are denied in CI
 cargo fmt
 cargo deny check                # licenses + advisories
 ```
@@ -81,7 +82,7 @@ cargo deny check                # licenses + advisories
   stable `(domain, subcode)` wire pair. Domains are per-crate:
   `0x0100` server, `0x0200` sql, `0x0300` storage, `0x0400` catalog,
   `0x0500` objstore, `0x0600` dist, `0x0700` cli. Subcodes are never renumbered once
-  shipped; the registry lives in `docs/error-codes.md` (to be created).
+  shipped; the registry lives in `docs/error-codes.md`.
 - **Docs:** every module has `//!` docs and every public item/field a `///`
   comment, with markdown links to the governing ADR and milestone step
   (e.g. "per ADR-0001", "milestone 2.5"). Match that density.

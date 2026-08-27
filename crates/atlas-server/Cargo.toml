@@ -1,0 +1,28 @@
+[package]
+name = "atlas-server"
+description = "Atlas node: config, logging, listener, sessions"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+thiserror.workspace = true
+figment.workspace = true
+serde.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+# C1 value vocabulary for ATLP result payloads (ADR-0002 values rule).
+atlas-storage.workspace = true
+# B10 (milestone 2.14, session sides of 2.10–2.13): statement execution —
+# parse via atlas_sql, resolve against the catalog projection, execute over
+# the engine trait.
+atlas-sql.workspace = true
+atlas-catalog.workspace = true
+
+[dev-dependencies]
+tempfile = "3.13"

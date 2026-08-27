@@ -1,0 +1,65 @@
+# CI gate for milestones 1–2 (batches/m1-m2).
+# B11 (milestones 1.12/2.17): cargo-deny step wired (deny.toml validated
+# against the live crates.io index locally; advisory gate is a hard
+# failure), and the Docs step denies rustdoc warnings now that the
+# intra-doc links are fixed.
+name: CI
+
+on:
+  push:
+    branches: [main, "batches/**"]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  ci:
+    name: fmt / clippy / build / test / doc
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # Must match rust-toolchain.toml's pinned version AND carry the
+      # components here: installing `@stable` instead causes rustup to
+      # auto-install the pinned channel separately with the default
+      # profile, which lacks cargo-fmt/clippy (seen live in run 32929981189).
+      - uses: dtolnay/rust-toolchain@1.97.1
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Formatting
+        run: cargo fmt --all --check
+
+      - name: Clippy (-D warnings)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Build
+        run: cargo build --workspace
+
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@cargo-nextest
+
+      - name: Test
+        run: cargo nextest run --workspace
+
+      # cargo-deny (B11, milestone 1.12): licenses, sources, and advisories
+      # against the committed Cargo.lock — the same `just lint` gate, now in
+      # CI. The action downloads the RustSec DB on each run (validated
+      # locally against the live crates.io index before wiring).
+      - name: Deny (licenses, sources, advisories)
+        uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          arguments: --workspace --all-features
+
+      # Warnings denied since B11: the intra-doc links in
+      # atlas-sql/atlas-storage were fixed in this batch.
+      - name: Docs
+        run: cargo doc --no-deps
+        env:
+          RUSTDOCFLAGS: "-D warnings"
