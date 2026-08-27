@@ -1,8 +1,8 @@
 # CI gate for milestones 1–2 (batches/m1-m2).
 # B11 (milestones 1.12/2.17): cargo-deny step wired (deny.toml validated
-# against the live crates.io index locally; advisory DB download is
-# `continue-on-error` — see the step comment), and the Docs step denies
-# rustdoc warnings now that the intra-doc links are fixed.
+# against the live crates.io index locally; advisory gate is a hard
+# failure), and the Docs step denies rustdoc warnings now that the
+# intra-doc links are fixed.
 name: CI
 
 on:
