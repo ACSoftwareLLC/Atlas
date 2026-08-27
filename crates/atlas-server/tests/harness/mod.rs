@@ -259,38 +259,47 @@ pub struct TestClient {
 }
 
 impl TestClient {
-    /// Connect to `addr` and perform the ATLP handshake.
+    /// Connect to `addr` and perform the ATLP handshake, reporting failure
+    /// as `Err(reason)` instead of panicking.
     ///
-    /// Panics on connect or handshake failure, including a negotiated
-    /// version other than the requested one (the harness speaks exactly v1).
-    pub fn connect(addr: SocketAddr) -> TestClient {
-        let mut stream =
-            TcpStream::connect(addr).unwrap_or_else(|e| panic!("connect to {addr}: {e}"));
+    /// The crash-recovery suite (B11) uses this to retry its handshake
+    /// against a freshly spawned node until it is ready — a bounded loop,
+    /// never a sleep.
+    pub fn try_connect(addr: SocketAddr) -> std::result::Result<TestClient, String> {
+        let mut stream = TcpStream::connect(addr).map_err(|e| format!("connect to {addr}: {e}"))?;
 
         let request =
             proto::encode_handshake_request(&proto::HandshakeRequest::exact(proto::VERSION_V1));
         stream
             .write_all(&request)
-            .unwrap_or_else(|e| panic!("handshake write to {addr}: {e}"));
+            .map_err(|e| format!("handshake write to {addr}: {e}"))?;
 
         let mut reply = [0u8; proto::handshake::HANDSHAKE_REPLY_LEN];
         stream
             .read_exact(&mut reply)
-            .unwrap_or_else(|e| panic!("handshake reply from {addr}: {e}"));
+            .map_err(|e| format!("handshake reply from {addr}: {e}"))?;
         let negotiated_version = u16::from_be_bytes([reply[0], reply[1]]);
-        assert_eq!(
-            negotiated_version,
-            proto::VERSION_V1,
-            "server at {addr} negotiated version {negotiated_version}, expected {}",
-            proto::VERSION_V1
-        );
+        if negotiated_version != proto::VERSION_V1 {
+            return Err(format!(
+                "server at {addr} negotiated version {negotiated_version}, expected {}",
+                proto::VERSION_V1
+            ));
+        }
 
-        TestClient {
+        Ok(TestClient {
             stream,
             negotiated_version,
             max_frame_len: proto::DEFAULT_MAX_FRAME_LEN,
             next_request_id: 1,
-        }
+        })
+    }
+
+    /// Connect to `addr` and perform the ATLP handshake.
+    ///
+    /// Panics on connect or handshake failure, including a negotiated
+    /// version other than the requested one (the harness speaks exactly v1).
+    pub fn connect(addr: SocketAddr) -> TestClient {
+        Self::try_connect(addr).unwrap_or_else(|reason| panic!("TestClient::connect: {reason}"))
     }
 
     /// The protocol version negotiated during the handshake.
@@ -306,6 +315,20 @@ impl TestClient {
     /// transport failures, correlation mismatches, or an [`ErrorResponse`],
     /// embedding the wire error's `(domain, subcode)` pair and message.
     pub fn sql(&mut self, sql: &str) -> message::ResultSet {
+        self.sql_checked(sql)
+            .unwrap_or_else(|e| panic!("sql {sql:?} failed {e:?}"))
+    }
+
+    /// [`Self::sql`] without the panic: `Err` carries the server's
+    /// [`message::ErrorResponse`] verbatim so callers can assert on
+    /// registered `(domain, subcode)` pairs (B11 taxonomy walk).
+    ///
+    /// Panics only on transport/correlation failures — an error *frame* is
+    /// a legitimate reply.
+    pub fn sql_checked(
+        &mut self,
+        sql: &str,
+    ) -> std::result::Result<message::ResultSet, message::ErrorResponse> {
         let request_id = self.next_request_id;
         self.next_request_id += 1;
 
@@ -359,20 +382,20 @@ impl TestClient {
                     // The harness reports query results only; mutation
                     // counts stay observable through the completion frame
                     // at call sites that need them.
-                    return message::ResultSet {
+                    return Ok(message::ResultSet {
                         columns,
                         rows,
                         rows_affected: done.rows_affected,
-                    };
+                    });
                 }
                 Some(message::MessageType::ErrorResponse) => {
                     let err = message::decode_error_response(&frame.body)
                         .unwrap_or_else(|e| panic!("error frame decode: {e}"));
-                    panic!(
-                        "sql request {request_id}: server returned error {:?}: {}",
-                        err.code_pair(),
-                        err.message
+                    assert_eq!(
+                        err.request_id, request_id,
+                        "correlation id mismatch on ErrorResponse"
                     );
+                    return Err(err);
                 }
                 // ADR-0002 skip-unknown: ignore reply types this build does
                 // not know; they are non-request streams by construction.

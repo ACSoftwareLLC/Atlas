@@ -10,8 +10,11 @@
 //!
 //! Coverage: create → insert ×N → select where end to end, `.tables`
 //! serving, restart durability (2.14), coded error paths per subsystem,
-//! oversized-row streaming invariant, and startup reconciliation repairing
-//! crash-between-phases drift in both directions.
+//! oversized-row streaming invariant, startup reconciliation repairing
+//! crash-between-phases drift in both directions, multi-table schema
+//! variety with affinity coercions, the full contract-C5 error taxonomy
+//! walk over the wire, and restart persistence across CREATE+INSERT
+//! batches (B11, milestone 2.15).
 
 // Shared per-test-binary harness module (1.13). Most helpers here serve
 // other test binaries (harness_smoke); this binary uses TestClient directly
@@ -379,4 +382,303 @@ fn reconciliation_registers_engine_only_tables_at_startup() {
     assert!(catalog.database("main").unwrap().table("kv").is_ok());
 
     server.shutdown().expect("clean shutdown");
+}
+
+// ---------------------------------------------------------------------------
+// B11 additions (milestone 2.15): schema variety, error-taxonomy walk,
+// restart persistence across CREATE+INSERT batches.
+// ---------------------------------------------------------------------------
+
+/// Schema variety over the wire (2.15): several tables, every storage
+/// class the M2 grammar can declare, affinity coercions of text literals
+/// into INTEGER/REAL storage, NULL storage and retrieval, and declared
+/// types surfacing through `ResultSchema` exactly as the engine wrote
+/// them (ADR-0009: the engine is authoritative for managed-table schema).
+#[test]
+fn schema_variety_across_tables_affinity_and_null_storage() {
+    let dir = TempDir::new().unwrap();
+    let server = spawn_node(dir.path(), proto::DEFAULT_CHUNK_LEN);
+    let mut cli = TestClient::connect(server.local_addr());
+
+    // Three tables with distinct column-type mixes, created in one session
+    // so the projection must track concurrent multiplicity.
+    cli.sql("CREATE TABLE readings (site TEXT NOT NULL, ts INTEGER, temp REAL)");
+    cli.sql("CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT, tag TEXT)");
+    cli.sql("CREATE TABLE blobs (id INT, payload BLOB)");
+
+    // Affinity coercion: TEXT literals carrying numeric content land in
+    // their column's storage class (SQLite datatype3 rules).
+    cli.sql("INSERT INTO readings VALUES ('north', '42', '2.5')");
+    let r = cli.sql("SELECT site, ts, temp FROM readings");
+    assert_eq!(
+        r.rows,
+        vec![vec![
+            Value::Text("north".to_string()),
+            Value::Integer(42),
+            Value::Real(2.5),
+        ]],
+        "'42'/'2.5' must coerce into INTEGER/REAL storage under affinity"
+    );
+
+    // Reverse coercion: numbers stored into a TEXT column render as text.
+    cli.sql("INSERT INTO notes VALUES (1, 'hello', 42)");
+    let r = cli.sql("SELECT id, body, tag FROM notes WHERE id = 1");
+    assert_eq!(
+        r.rows,
+        vec![vec![
+            Value::Integer(1),
+            Value::Text("hello".to_string()),
+            Value::Text("42".to_string()),
+        ]],
+        "INTEGER 42 stored under TEXT affinity must read back as text"
+    );
+
+    // NULL storage: omitted columns read back NULL; explicit NULL survives.
+    cli.sql("INSERT INTO readings (site) VALUES ('south')");
+    cli.sql("INSERT INTO notes (id, body) VALUES (2, NULL)");
+    let r = cli.sql("SELECT site, ts, temp FROM readings WHERE site = 'south'");
+    assert_eq!(
+        r.rows,
+        vec![vec![
+            Value::Text("south".to_string()),
+            Value::Null,
+            Value::Null,
+        ]]
+    );
+    let r = cli.sql("SELECT body FROM notes WHERE id = 2");
+    assert_eq!(r.rows, vec![vec![Value::Null]]);
+
+    // Declared types surface through the schema frame (engine-authoritative
+    // per ADR-0009) — not the client's guess.
+    let r = cli.sql("SELECT site, ts, temp FROM readings");
+    let decl_types: Vec<Option<&str>> = r.columns.iter().map(|c| c.decl_type.as_deref()).collect();
+    assert_eq!(
+        decl_types,
+        vec![Some("TEXT"), Some("INTEGER"), Some("REAL")],
+        "declared types must travel the wire verbatim"
+    );
+
+    // A blob literal survives the round trip byte-exact through the C1
+    // vocabulary (no lossy text reinterpretation).
+    cli.sql("INSERT INTO blobs VALUES (1, x'0AFF42')");
+    let r = cli.sql("SELECT payload FROM blobs WHERE id = 1");
+    assert_eq!(r.rows, vec![vec![Value::Blob(vec![0x0A, 0xFF, 0x42])]]);
+
+    // All three tables remain visible to the catalog listing.
+    let tables = cli.sql(CLI_TABLES_SQL);
+    let names: Vec<String> = tables
+        .rows
+        .iter()
+        .map(|row| match &row[0] {
+            Value::Text(name) => name.clone(),
+            other => panic!("unexpected table name {other:?}"),
+        })
+        .collect();
+    assert_eq!(names, vec!["blobs", "notes", "readings"]);
+
+    // A NOT NULL violation is rejected and leaves the session usable. The
+    // pair is the SQL-front-end `Engine` subcode (0x0200/0x000B): statement
+    // execution wraps the engine failure, preserving it as source — the
+    // registered behavior in docs/error-codes.md, not the raw 0x0300 pair.
+    let err = cli
+        .sql_checked("INSERT INTO readings (ts) VALUES (1)")
+        .expect_err("NULL into NOT NULL must fail");
+    assert_eq!(err.code_pair(), (0x0200, 0x000B));
+    assert!(
+        err.message.contains("NOT NULL"),
+        "error message should name the violated constraint: {}",
+        err.message
+    );
+    let ok = cli.sql("SELECT site FROM readings");
+    assert_eq!(ok.rows.len(), 2, "session still serves traffic");
+
+    server.shutdown().expect("clean shutdown");
+}
+
+/// Full contract-C5 error-taxonomy walk over the wire (2.15): one failing
+/// statement per reachable subsystem path, asserting the exact registered
+/// `(domain, subcode)` pair from `docs/error-codes.md` and that the session
+/// keeps serving after every one of them.
+///
+/// Pairs pinned here mirror the documented mapping, verified against the
+/// live path:
+///
+/// | SQL | Pair | Path |
+/// | --- | --- | --- |
+/// | `'unterminated` | `0x0200/0x0001` | lexer |
+/// | `SELECT * FROM` | `0x0200/0x0002` | parser |
+/// | `SELECT DISTINCT …` | `0x0200/0x0003` | recognized-unsupported |
+/// | `SELECT ghost FROM t` | `0x0200/0x0007` | executor column resolution |
+/// | `INSERT … 1 value, 2 columns` | `0x0200/0x000A` | executor arity check |
+/// | `SELECT * FROM ghost` | `0x0200/0x000B` | executor engine wrap |
+/// | `INSERT INTO nobody …` | `0x0400/0x0005` | catalog table resolution |
+/// | `INSERT INTO t (ghost) …` | `0x0400/0x0006` | catalog column resolution |
+/// | `CREATE TABLE t …` (existing) | `0x0300/0x000C` | engine duplicate table |
+/// | `CREATE TABLE "bad name" …` | `0x0300/0x000A` | engine name validation |
+///
+/// `0x0100/*` statement-adjacent pairs (WireEncode `0x000A` on an
+/// oversized row) and the handshake/`0x0200/0x0005..0x0009` variants are
+/// covered by their own tests in this file and the B5/B7 suites; the M2
+/// grammar cannot reach them from SQL text alone (no function calls, no
+/// `IS NULL`, arithmetic never errors — SQLite semantics yield NULL).
+#[test]
+fn error_taxonomy_walk_matches_registered_codes_over_the_wire() {
+    let dir = TempDir::new().unwrap();
+    let server = spawn_node(dir.path(), proto::DEFAULT_CHUNK_LEN);
+    let mut cli = RawClient::connect(server.local_addr());
+    cli.sql("CREATE TABLE t (a INT, b TEXT)").expect("setup");
+
+    let cases: &[(&str, (u16, u16), &str)] = &[
+        (
+            "SELECT * FROM t WHERE a = 'unterminated",
+            (0x0200, 0x0001),
+            "lexer: unterminated string",
+        ),
+        (
+            "SELECT * FROM",
+            (0x0200, 0x0002),
+            "parser: missing FROM target",
+        ),
+        (
+            "SELECT DISTINCT a FROM t",
+            (0x0200, 0x0003),
+            "recognized but unsupported construct",
+        ),
+        (
+            "CREATE INDEX i ON t (a)",
+            (0x0200, 0x0003),
+            "recognized but unsupported DDL",
+        ),
+        (
+            "SELECT ghost FROM t",
+            (0x0200, 0x0007),
+            "unknown column in SELECT",
+        ),
+        (
+            "INSERT INTO t VALUES (1)",
+            (0x0200, 0x000A),
+            "row width vs column count",
+        ),
+        (
+            "SELECT * FROM ghost",
+            (0x0200, 0x000B),
+            "unknown SELECT source (engine wrap)",
+        ),
+        (
+            "INSERT INTO nobody VALUES (1)",
+            (0x0400, 0x0005),
+            "unknown INSERT target table",
+        ),
+        (
+            "INSERT INTO t (ghost) VALUES (1)",
+            (0x0400, 0x0006),
+            "unknown INSERT target column",
+        ),
+        (
+            "CREATE TABLE t (a INT)",
+            (0x0300, 0x000C),
+            "duplicate typed CREATE TABLE",
+        ),
+        (
+            "CREATE TABLE \"bad name\" (a INT)",
+            (0x0300, 0x000A),
+            "table name outside the storage charset",
+        ),
+    ];
+
+    for (sql, expected, label) in cases {
+        let err = cli
+            .sql(sql)
+            .err()
+            .unwrap_or_else(|| panic!("{label}: {sql:?} unexpectedly succeeded"));
+        assert_eq!(
+            err.code_pair(),
+            *expected,
+            "{label}: {sql:?} reported {:?} (message: {})",
+            err.code_pair(),
+            err.message
+        );
+    }
+
+    // Every one of those failures is statement-scoped: the same session
+    // still executes normally afterwards (B10 error discipline).
+    let ok = cli
+        .sql("INSERT INTO t VALUES (1, 'still-alive')")
+        .expect("session survives the whole taxonomy walk");
+    assert_eq!(ok.rows_affected, 1);
+    let ok = cli
+        .sql("SELECT b FROM t WHERE a = 1")
+        .expect("reads work too");
+    assert_eq!(ok.rows, vec![vec![Value::Text("still-alive".to_string())]]);
+
+    server.shutdown().expect("clean shutdown");
+}
+
+/// Restart persistence across separate CREATE and INSERT batches (2.15):
+/// two tables created in one node lifetime, rows inserted across a restart
+/// boundary, and everything still queryable after a second restart — the
+/// milestone-2 exit-criteria shape ("a fresh clone goes from `cargo build`
+/// to querying a durable table in one command").
+#[test]
+fn restart_persistence_across_create_and_insert_batches() {
+    let dir = TempDir::new().unwrap();
+
+    // Lifetime 1: schema only. Nothing durable has been written yet beyond
+    // the catalog projection + engine partitions.
+    {
+        let server = spawn_node(dir.path(), proto::DEFAULT_CHUNK_LEN);
+        let mut cli = TestClient::connect(server.local_addr());
+        cli.sql("CREATE TABLE sensor (id INTEGER PRIMARY KEY, reading REAL)");
+        cli.sql("CREATE TABLE site (name TEXT, region TEXT)");
+        server.shutdown().expect("clean shutdown");
+    }
+
+    // Lifetime 2: both tables' schemas survived; rows land in each.
+    {
+        let server = spawn_node(dir.path(), proto::DEFAULT_CHUNK_LEN);
+        let mut cli = TestClient::connect(server.local_addr());
+        cli.sql("INSERT INTO sensor VALUES (1, 21.5), (2, 22.5), (3, 23.5)");
+        cli.sql("INSERT INTO site VALUES ('alpha', 'north'), ('beta', 'south')");
+
+        let r = cli.sql("SELECT id, reading FROM sensor WHERE reading > 22.0");
+        assert_eq!(r.rows.len(), 2, "fresh rows visible in lifetime 2");
+        server.shutdown().expect("clean shutdown");
+    }
+
+    // Lifetime 3: everything from lifetimes 1 and 2 is present, both
+    // schemas and all rows, through the normal open path (load catalog +
+    // startup reconciliation, no drift expected).
+    {
+        let server = spawn_node(dir.path(), proto::DEFAULT_CHUNK_LEN);
+        let mut cli = TestClient::connect(server.local_addr());
+
+        let tables = cli.sql(CLI_TABLES_SQL);
+        assert_eq!(
+            tables.rows,
+            vec![
+                vec![Value::Text("sensor".to_string())],
+                vec![Value::Text("site".to_string())],
+            ]
+        );
+
+        let r = cli.sql("SELECT id FROM sensor WHERE reading > 0");
+        assert_eq!(r.rows.len(), 3, "lifetime-2 rows durable");
+        let r = cli.sql("SELECT region FROM site WHERE name = 'beta'");
+        assert_eq!(r.rows, vec![vec![Value::Text("south".to_string())]]);
+
+        // The persisted projection agrees with the engine (ADR-0009).
+        let catalog = catalog_persist::load(dir.path()).unwrap();
+        let columns: Vec<String> = catalog
+            .database("main")
+            .unwrap()
+            .table("sensor")
+            .unwrap()
+            .list_columns()
+            .iter()
+            .map(|c| c.to_string())
+            .collect();
+        assert_eq!(columns, vec!["id", "reading"]);
+
+        server.shutdown().expect("clean shutdown");
+    }
 }
