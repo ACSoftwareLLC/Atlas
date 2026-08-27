@@ -1,0 +1,103 @@
+# NULL three-valued logic over the WHERE filter (milestone 2.8).
+#
+# Grid results cannot spell a NULL cell (it renders as an empty string),
+# so NULL-ness is asserted through explicit `IS NULL` flag columns and
+# through filters that would have included the row.
+
+statement ok
+CREATE TABLE tv (a INTEGER, b INTEGER)
+
+statement ok
+INSERT INTO tv VALUES (1, 1), (1, NULL), (0, 1), (0, NULL), (NULL, 1), (NULL, NULL)
+
+# FALSE AND x = FALSE; NULL AND TRUE = NULL (both dropped).
+query II rowsort
+SELECT a IS NULL, b IS NULL FROM tv WHERE a AND b
+----
+0 0
+
+# TRUE OR x = TRUE; FALSE OR NULL = NULL (dropped).
+query II rowsort
+SELECT a IS NULL, b IS NULL FROM tv WHERE a OR b
+----
+0 0
+0 0
+0 1
+1 0
+
+# NOT: NOT TRUE = FALSE, NOT FALSE = TRUE, NOT NULL = NULL.
+query II rowsort
+SELECT a IS NULL, b IS NULL FROM tv WHERE NOT a
+----
+0 0
+0 1
+
+query II rowsort
+SELECT a IS NULL, b IS NULL FROM tv WHERE NOT (a AND b)
+----
+0 0
+0 1
+
+# A comparison with NULL is NULL — dropped even under OR.
+query II rowsort
+SELECT a IS NULL, b IS NULL FROM tv WHERE b > 0
+----
+0 0
+0 0
+1 0
+
+query II rowsort
+SELECT a IS NULL, b IS NULL FROM tv WHERE b > 0 OR a IS NULL
+----
+0 0
+0 0
+1 0
+1 1
+
+# IS NULL / IS NOT NULL as projected values.
+query II rowsort
+SELECT a IS NULL, b IS NULL FROM tv
+----
+0 0
+0 0
+0 1
+0 1
+1 0
+1 1
+
+query I rowsort
+SELECT a IS NOT NULL FROM tv
+----
+0
+0
+1
+1
+1
+1
+
+# Truthiness is numeric-context: text coerces, blobs are false.
+statement ok
+CREATE TABLE truthy (v)
+
+statement ok
+INSERT INTO truthy VALUES ('abc'), ('-1'), ('0.0'), (x'01'), (1.5)
+
+query T rowsort
+SELECT v FROM truthy WHERE v
+----
+-1
+1.5
+
+query I rowsort
+SELECT NOT v FROM truthy
+----
+0
+0
+1
+1
+1
+
+query I
+SELECT (NOT NULL) IS NULL FROM truthy WHERE v = '-1'
+----
+1

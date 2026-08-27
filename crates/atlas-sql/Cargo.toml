@@ -14,7 +14,26 @@ workspace = true
 thiserror.workspace = true
 atlas-storage.workspace = true
 
+[[test]]
+# B12 conformance harness (3.20): a plain binary, not a libtest harness —
+# it needs its own main to run both modes, aggregate pass counts, compare
+# the ratchet, and exit nonzero on regression. Run via `just slt` (or the
+# CI step); `cargo test` runs it as a normal integration-test binary too,
+# but nextest cannot list it (no libtest `--list` output), so `just test`
+# excludes it by binary and `just slt` runs it separately.
+name = "sqllogictest"
+harness = false
+
 [dev-dependencies]
 # Real-file engine tests (B9 DoD: in-process create/insert/select through the
 # SQLite backend without TCP); same major as atlas-catalog's dev-dep.
 tempfile = "3.22"
+# B12 (milestone 3.20): the conformance harness lives in
+# tests/sqllogictest/ (a `harness = false` binary) and drives both the
+# SQLite oracle (a plain in-memory rusqlite connection) and the production
+# execute_in-over-SqliteEngine path through the upstream sqllogictest
+# runner. rusqlite/serde_json back the oracle adapter and the ratchet's
+# baseline document respectively.
+sqllogictest.workspace = true
+rusqlite.workspace = true
+serde_json.workspace = true

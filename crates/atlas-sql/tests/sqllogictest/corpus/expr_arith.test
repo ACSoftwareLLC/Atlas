@@ -1,0 +1,149 @@
+# Arithmetic, three-valued logic, and concatenation (milestone 2.8).
+
+statement ok
+CREATE TABLE n (a INTEGER)
+
+statement ok
+INSERT INTO n VALUES (7), (0), (-7)
+
+query I rowsort
+SELECT a / 2 FROM n
+----
+-3
+0
+3
+
+query I rowsort
+SELECT a % 3 FROM n
+----
+-1
+0
+1
+
+# Division and modulo by zero are NULL (SQLite has no arithmetic errors).
+query I
+SELECT 1 / 0 IS NULL FROM n WHERE a = 7
+----
+1
+
+query I
+SELECT 1.0 / 0.0 IS NULL FROM n WHERE a = 7
+----
+1
+
+query T
+SELECT typeof(7 % 0) FROM n WHERE a = 7
+----
+null
+
+query I
+SELECT 7 % 0.5 IS NULL FROM n WHERE a = 7
+----
+1
+
+# Sign of integer division/modulo follows the dividend (truncation).
+query I
+SELECT 7 / -2 FROM n WHERE a = 7
+----
+-3
+
+query I
+SELECT 7 % -2 FROM n WHERE a = 7
+----
+1
+
+query I
+SELECT -7 % 2 FROM n WHERE a = -7
+----
+-1
+
+# REAL operands intify for modulo but stay REAL-class.
+query R
+SELECT 7.5 % 2 FROM n WHERE a = 7
+----
+1.0
+
+query T
+SELECT typeof(7.5 % 2) FROM n WHERE a = 7
+----
+real
+
+# INTEGER overflow promotes to REAL rather than erroring (3.53+ behavior).
+query R
+SELECT 9223372036854775807 * 2 FROM n WHERE a = 7
+----
+1.84467440737096e+19
+
+query T
+SELECT typeof(9223372036854775807 + 1) FROM n WHERE a = 7
+----
+real
+
+# Text/blob operands coerce numerically (longest numeric prefix, else 0).
+query I
+SELECT '12abc' + 1 FROM n WHERE a = 7
+----
+13
+
+query I
+SELECT 'abc' + 1 FROM n WHERE a = 7
+----
+1
+
+query I
+SELECT ' 42xyz' + 1 FROM n WHERE a = 7
+----
+43
+
+query R
+SELECT '.5' + 1 FROM n WHERE a = 7
+----
+1.5
+
+query R
+SELECT '1e3' + 1 FROM n WHERE a = 7
+----
+1001.0
+
+# Float overflow keeps ±Inf; NaN-normalizing cases surface NULL.
+query T
+SELECT 1e300 * 1e300 FROM n WHERE a = 7
+----
+Inf
+
+query I
+SELECT (1e308 * 10) - (1e308 * 10) IS NULL FROM n WHERE a = 7
+----
+1
+
+# Concatenation: NULL propagates, result is always TEXT. The NULL row
+# cannot be spelled in a grid (blank line terminates results), so the
+# filtered variants below carry the semantics.
+statement ok
+CREATE TABLE w (s TEXT)
+
+statement ok
+INSERT INTO w VALUES ('b'), (NULL)
+
+query T
+SELECT 'x' || s FROM w WHERE s IS NOT NULL
+----
+xb
+
+query I
+SELECT (NULL || 'x') IS NULL FROM w WHERE s IS NULL
+----
+1
+
+query T
+SELECT 1 || 2 FROM w WHERE s IS NULL
+----
+12
+
+# Blob bytes concatenate into TEXT; the corpus stays ASCII-safe here
+# (non-UTF-8 results are the lossy-concat divergence, see
+# docs/conformance.md).
+query T
+SELECT 'a' || 1 FROM w WHERE s IS NULL
+----
+a1

@@ -1,0 +1,118 @@
+# DDL and INSERT mechanics over the v0.1 subset.
+# Statements prove create/insert shapes; queries prove row identity.
+# Query type letters are recorded but not validated by the default
+# column validator; row *content* is the contract.
+
+statement ok
+CREATE TABLE t1 (id INTEGER PRIMARY KEY, name TEXT NOT NULL, score REAL)
+
+statement ok
+INSERT INTO t1 (name, score) VALUES ('ann', 2.5), ('bob', 1.0), ('cy', 3.25)
+
+query TTR
+SELECT id, name, score FROM t1
+----
+1 ann 2.5
+2 bob 1.0
+3 cy 3.25
+
+query TR
+SELECT name, score FROM t1 WHERE score > 2.0
+----
+ann 2.5
+cy 3.25
+
+statement ok
+CREATE TABLE IF NOT EXISTS t1 (id INTEGER PRIMARY KEY, name TEXT NOT NULL, score REAL)
+
+statement error
+CREATE TABLE t1 (a INT)
+
+# Affinity derivation from declared types (SQLite affinity-name rules).
+statement ok
+CREATE TABLE wide (v VARCHAR(10), u UNSIGNED BIG INT, d DECIMAL(10,2), x)
+
+statement ok
+INSERT INTO wide VALUES ('abc', 7, 1.5, x'ff00')
+
+query TIT
+SELECT typeof(v), typeof(u), typeof(d) FROM wide
+----
+text integer real
+
+query T
+SELECT typeof(x) FROM wide
+----
+blob
+
+# DEFAULT fill on INSERT (B13): omitted columns take their DEFAULT.
+statement ok
+CREATE TABLE defcols (a INT DEFAULT -1, b TEXT DEFAULT 'none', c REAL DEFAULT 1.5)
+
+statement ok
+INSERT INTO defcols (b) VALUES ('set')
+
+query TTTR
+SELECT typeof(a), typeof(b), typeof(c), a FROM defcols
+----
+integer text real -1
+
+query TR
+SELECT b, c FROM defcols
+----
+set 1.5
+
+# Case-insensitive table/column addressing (SQLite identifiers).
+statement ok
+CREATE TABLE case_t (Alpha INT, beta TEXT)
+
+statement ok
+INSERT INTO CASE_T (BETA, ALPHA) VALUES ('x', 1)
+
+query IT
+SELECT alpha, bEta FROM case_T
+----
+1 x
+
+statement error
+SELECT * FROM missing_table
+
+statement error
+INSERT INTO t1 (nope) VALUES (1)
+
+# Aliases: the alias REPLACES the table name for references.
+statement ok
+CREATE TABLE quals (site TEXT, celsius REAL)
+
+statement ok
+INSERT INTO quals VALUES ('north', 21.5), ('ridge', 22.0), ('ridge', 23.5)
+
+query TR rowsort
+SELECT site, celsius FROM quals WHERE celsius > 21.75
+----
+ridge 22.0
+ridge 23.5
+
+query TR
+SELECT s.site, s.celsius FROM quals AS s WHERE s.celsius >= 22.0 AND s.site = 'ridge'
+----
+ridge 22.0
+ridge 23.5
+
+statement error
+SELECT quals.site FROM quals AS s
+
+# IF NOT EXISTS is a no-op success for an existing table (kept as-is).
+statement ok
+CREATE TABLE IF NOT EXISTS rebuilt (v INT)
+
+statement ok
+INSERT INTO rebuilt VALUES (10)
+
+statement ok
+CREATE TABLE IF NOT EXISTS rebuilt (v INT)
+
+query I
+SELECT v FROM rebuilt
+----
+10

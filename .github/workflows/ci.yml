@@ -46,7 +46,16 @@ jobs:
         uses: taiki-e/install-action@cargo-nextest
 
       - name: Test
-        run: cargo nextest run --workspace
+        # The B12 sqllogictest harness is `harness = false`; nextest cannot
+        # list it, so it is excluded here and run by its own step below.
+        run: cargo nextest run --workspace -E 'not(binary(sqllogictest))'
+
+      # B12 (milestone 3.20): conformance harness + pass-rate ratchet.
+      # Oracle mode (plain SQLite) must be 100%; Atlas mode fails only on
+      # regression vs the committed baseline — the recorded number is the
+      # deliverable, not a high pass rate.
+      - name: sqllogictest conformance + ratchet
+        run: cargo test -p atlas-sql --test sqllogictest
 
       # cargo-deny (B11, milestone 1.12): licenses, sources, and advisories
       # against the committed Cargo.lock — the same `just lint` gate, now in

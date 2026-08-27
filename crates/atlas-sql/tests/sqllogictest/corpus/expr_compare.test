@@ -1,0 +1,174 @@
+# Expression evaluation: comparisons, precedence, and storage-class
+# ordering (milestone 2.8 semantics, differential-verified).
+
+statement ok
+CREATE TABLE vals (v)
+
+statement ok
+INSERT INTO vals VALUES (5), (2.5), ('abc'), (x'ff'), (NULL), (-3), (0)
+
+# Row order is scan order (rowid ascending), which is the runner's
+# default NoSort comparison.
+query T
+SELECT typeof(v) FROM vals
+----
+integer
+real
+text
+blob
+null
+integer
+integer
+
+query II rowsort
+SELECT v, v = 5 FROM vals WHERE v = 5 OR v = 0 OR v = -3
+----
+-3 0
+0 0
+5 1
+
+# Cross-class ordering: numbers < text < blob; NULL never compares.
+query T rowsort
+SELECT v FROM vals WHERE v < 'zzz'
+----
+-3
+0
+2.5
+5
+abc
+
+query T rowsort
+SELECT v FROM vals WHERE v > 100
+----
+abc
+ff
+
+# Equality never coerces across storage classes.
+query I rowsort
+SELECT v = 5 FROM vals WHERE v = 5
+----
+1
+
+query R rowsort
+SELECT v FROM vals WHERE v = 2.5
+----
+2.5
+
+query T rowsort
+SELECT v FROM vals WHERE v = 'abc'
+----
+abc
+
+# Comparisons with NULL are NULL — excluded by WHERE.
+query T
+SELECT v FROM vals WHERE v = NULL
+----
+
+query T
+SELECT v FROM vals WHERE v < NULL
+----
+
+# Numbers compare exactly across INTEGER/REAL, even past 2^53:
+# 2^53+1 is representable and is NOT equal to 2^53.0 (naive f64 casts
+# would say equal).
+query I
+SELECT 9007199254740993 = 9007199254740992.0 FROM vals WHERE v = 5
+----
+0
+
+query I
+SELECT 9223372036854775806 < 9223372036854775808.0 FROM vals WHERE v = 5
+----
+1
+
+# Text compares by memcmp (BINARY collation): 'B' < 'a', prefix first.
+statement ok
+CREATE TABLE strs (s TEXT)
+
+statement ok
+INSERT INTO strs VALUES ('a'), ('B'), ('abc'), ('ab'), ('')
+
+# An empty-string result row cannot be spelled in a result grid (a blank
+# line terminates the results), so it is observed through length()
+# filters instead.
+query T rowsort
+SELECT s FROM strs WHERE s < 'c' AND s > ''
+----
+B
+a
+ab
+abc
+
+query I
+SELECT s = '' FROM strs WHERE s = ''
+----
+1
+
+# Operator precedence and parenthesization.
+statement ok
+CREATE TABLE prec (a INTEGER)
+
+statement ok
+INSERT INTO prec VALUES (7)
+
+query I
+SELECT 1 + 2 * 3 - 4 / 5 % 6 FROM prec
+----
+7
+
+query I
+SELECT (1 + 2) * 3 FROM prec
+----
+9
+
+query I
+SELECT 1 * (2 + 3) FROM prec
+----
+5
+
+query I
+SELECT -(1 + 2) * -3 FROM prec
+----
+9
+
+query I
+SELECT NOT 0 FROM prec
+----
+1
+
+query I
+SELECT NOT 1 FROM prec
+----
+0
+
+query I
+SELECT NOT 'abc' FROM prec
+----
+1
+
+query I
+SELECT (NOT NULL) IS NULL FROM prec
+----
+1
+
+# Unary minus on the INTEGER minimum promotes to REAL.
+query R
+SELECT -(-9223372036854775808) FROM prec
+----
+9.22337203685478e+18
+
+query T
+SELECT typeof(-(-9223372036854775808)) FROM prec
+----
+real
+
+# Blob literals compare by memcmp.
+query I
+SELECT x'00' < x'0000' FROM prec
+----
+1
+
+query I
+SELECT x'ff' > 'a' FROM prec
+----
+1

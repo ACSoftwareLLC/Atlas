@@ -10,8 +10,20 @@ build:
     cargo build --workspace
 
 # Run the test suite (nextest when available, else cargo test).
+# The B12 sqllogictest harness is a `harness = false` binary nextest cannot
+# enumerate; it runs through `just slt` instead (CI runs both).
 test:
-    @if command -v cargo-nextest >/dev/null 2>&1; then cargo nextest run --workspace --no-tests=pass; else cargo test --workspace; fi
+    @if command -v cargo-nextest >/dev/null 2>&1; then cargo nextest run --workspace --no-tests=pass -E 'not(binary(sqllogictest))'; else cargo test --workspace; fi
+
+# B12 conformance harness (milestone 3.20): sqllogictest corpus in both
+# modes (SQLite oracle must be 100%; Atlas must not regress baseline.json).
+slt:
+    cargo test -p atlas-sql --test sqllogictest
+
+# Re-baseline the conformance ratchet after an intentional corpus or
+# capability change (refuses unless oracle mode is 100%).
+slt-baseline:
+    ATLAS_SLT_UPDATE_BASELINE=1 cargo test -p atlas-sql --test sqllogictest
 
 # Lint gate: formatting, clippy with warnings denied, licenses + advisories.
 lint:

@@ -1,0 +1,118 @@
+# REAL → text rendering fidelity (B13): SQLite's %!.15g shape.
+
+statement ok
+CREATE TABLE f (x REAL)
+
+statement ok
+INSERT INTO f VALUES (2.0), (0.1), (-2.5), (1e20), (1e-5), (0.0001), (1e15), (1e16), (1e21)
+
+statement ok
+INSERT INTO f VALUES (123456789012345678.0), (3.14159265358979), (1.5e300), (1e308), (0.5), (-0.0)
+
+statement ok
+INSERT INTO f VALUES (1.0/3.0), (100.0), (1234567.0), (1e100), (9.99999999999999e14), (1e-14)
+
+query T rowsort
+SELECT x FROM f
+----
+-2.5
+0.0
+0.0001
+0.1
+0.333333333333333
+0.5
+1.0e+100
+1.0e+15
+1.0e+16
+1.0e+20
+1.0e+21
+1.0e+308
+1.0e-05
+1.0e-14
+1.23456789012346e+17
+1.5e+300
+100.0
+1234567.0
+2.0
+3.14159265358979
+999999999999999.0
+
+# Rendering through concatenation uses the same dtoa.
+query T rowsort
+SELECT x || '' FROM f WHERE x = 1e20 OR x = 0.5
+----
+0.5
+1.0e+20
+
+query T
+SELECT 9007199254740993.0 FROM f WHERE x = 0.5
+----
+9.00719925474099e+15
+
+query T
+SELECT 2.0e-320 FROM f WHERE x = 0.5
+----
+1.99997773436537e-320
+
+query T
+SELECT 1.7976931348623157e308 FROM f WHERE x = 0.5
+----
+1.79769313486232e+308
+
+query T
+SELECT 5e-324 FROM f WHERE x = 0.5
+----
+4.94065645841247e-324
+
+query T
+SELECT 0.000123456789012345678 FROM f WHERE x = 0.5
+----
+0.000123456789012346
+
+query T
+SELECT 123456789012.34567 FROM f WHERE x = 0.5
+----
+123456789012.346
+
+query T
+SELECT 1234567.8912345679 FROM f WHERE x = 0.5
+----
+1234567.89123457
+
+# Storage class of REAL arithmetic stays REAL.
+query T
+SELECT typeof(x + 1) FROM f WHERE x = 0.5
+----
+real
+
+query R
+SELECT 2.5 + 1 FROM f WHERE x = 0.5
+----
+3.5
+
+# Affinity coercion on insert: text numerics into a REAL column.
+statement ok
+CREATE TABLE coerce (r REAL, i INT, t TEXT, b BLOB)
+
+statement ok
+INSERT INTO coerce VALUES ('2.5', '7', '7', '7')
+
+query TITR
+SELECT typeof(r), typeof(i), typeof(t), r FROM coerce
+----
+real integer text 2.5
+
+# NUMERIC affinity collapses integral reals to INTEGER.
+statement ok
+CREATE TABLE num (n NUMERIC)
+
+statement ok
+INSERT INTO num VALUES (1.0), (1.5), ('3.0'), ('3.5')
+
+query TT rowsort
+SELECT typeof(n), n FROM num
+----
+integer 1
+integer 3
+real 1.5
+real 3.5
