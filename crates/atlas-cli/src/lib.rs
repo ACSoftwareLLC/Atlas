@@ -12,8 +12,10 @@
 //! `atlas` (`src/main.rs`); the library stays embeddable so tests drive the
 //! same connect + send + render path the REPL uses.
 //!
-//! Runs against the B5 stub server today; real query wiring arrives in B10
-//! (Wave 3).
+//! Drives the real server: SQL goes over the wire and results come back
+//! rendered ([ADR-0008]). Since B11, a non-TTY stdin switches the binary
+//! into batch mode (`atlas --port N < script.sql`), so scripted and
+//! interactive use share one code path (`run_batch` / [`repl`]).
 
 pub mod args;
 pub mod client;

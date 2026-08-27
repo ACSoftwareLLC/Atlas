@@ -11,8 +11,8 @@
 //! dispatch.
 //!
 //! Per ADR-0006 this Atlas-executor path is the milestone-2 execution route
-//! for managed-table queries; the passthrough fast path is wired server-side
-//! later (B10).
+//! for managed-table queries; the server routes SELECTs through it since
+//! B10, and the passthrough fast path remains future work (milestone 3).
 //!
 //! Milestone: 2.9 (batch B9).
 

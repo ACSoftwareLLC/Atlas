@@ -39,7 +39,8 @@ pub struct Server {
 impl Server {
     /// Bind `addr` and start the accept loop on a dedicated thread.
     ///
-    /// `executor` is the pluggable SQL seam (the B5 stub in production);
+    /// `executor` is the pluggable SQL seam (`NodeExecutor` in production
+    /// since B10; `EchoExecutor` remains for protocol tests).
     /// `max_frame_len`/`max_chunk_len` come from config and are enforced per
     /// connection (ADR-0008 §3/§4).
     pub fn bind(

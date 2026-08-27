@@ -9,7 +9,8 @@
 //! ../../../docs/adr/0010-executor-concurrency-model.md); per [ADR-0006](
 //! ../../../docs/adr/0006-query-execution-boundary.md) this in-process path
 //! *is* the Atlas-executor route for managed tables in milestone 2 (the
-//! passthrough fast-path wiring is B10's server-side job).
+//! server routes SELECTs through it; the passthrough fast path remains
+//! future work, owned by milestone 3).
 //!
 //! # Database addressing
 //!

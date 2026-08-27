@@ -85,19 +85,26 @@ fn open_partition(path: &Path, create: bool) -> Result<Connection> {
     exec_pragma(&conn, "PRAGMA journal_mode=WAL")?;
     // ADR-0003: readers never block writers / writers never block readers
     // holds only under WAL; durability of commits needs synchronous=FULL.
-    debug_assert_wal(&conn)?;
+    assert_wal(&conn)?;
     exec_pragma(&conn, "PRAGMA synchronous=FULL")?;
     exec_pragma(&conn, "PRAGMA foreign_keys=ON")?;
     Ok(conn)
 }
 
-/// Debug-only guard that the WAL mandate actually held after opening.
-fn debug_assert_wal(conn: &Connection) -> Result<()> {
-    if cfg!(debug_assertions) {
-        let mode: String = conn
-            .query_row("PRAGMA journal_mode", [], |r| r.get(0))
-            .map_err(|e| Error::OpenFailed(format!("read journal_mode: {e}")))?;
-        assert_eq!(mode.to_ascii_lowercase(), "wal", "WAL mandated by ADR-0003");
+/// Fail-fast guard that the WAL mandate actually held after opening.
+///
+/// Unconditional (not debug-only): `PRAGMA journal_mode=WAL` silently
+/// returns the old mode on filesystems where WAL cannot engage (no shared
+/// memory), which would void ADR-0003's readers/writers-don't-block premise
+/// in release builds. A mismatch is an `OpenFailed` error.
+fn assert_wal(conn: &Connection) -> Result<()> {
+    let mode: String = conn
+        .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+        .map_err(|e| Error::OpenFailed(format!("read journal_mode: {e}")))?;
+    if !mode.eq_ignore_ascii_case("wal") {
+        return Err(Error::OpenFailed(format!(
+            "WAL mandated by ADR-0003 but journal_mode is {mode} (filesystem may not support WAL shared memory)"
+        )));
     }
     Ok(())
 }
