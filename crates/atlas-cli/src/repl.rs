@@ -27,7 +27,7 @@ use crate::error::{Error, Result};
 use crate::render::render_table;
 use reedline::{FileBackedHistory, Prompt, PromptEditMode, PromptHistorySearch, Reedline, Signal};
 use std::borrow::Cow;
-use std::io::Write;
+use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 
 /// Primary prompt, exactly as specified for B8.
@@ -70,10 +70,76 @@ pub enum Action {
 /// Whether the REPL should keep looping after an [`Action`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Flow {
-    /// Keep reading input.
+    /// Keep reading lines.
     Continue,
     /// Exit the loop.
     Exit,
+}
+
+/// How a dispatch loop treats statement failures (B11 batch mode).
+///
+/// Interactive sessions report coded errors in place and keep the prompt
+/// ([`ErrorMode::Continue`]); unattended scripts stop on the first failure
+/// so a pipeline sees the non-zero exit immediately ([`ErrorMode::Stop`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ErrorMode {
+    /// Print the coded error and keep reading (interactive default).
+    Continue,
+    /// Stop and propagate the first error to the caller (batch mode).
+    Stop,
+}
+
+/// Run the non-interactive batch loop (B11, controller ruling): drive
+/// `input` line by line through the same [`plan_line`]/
+/// [`execute_action_with_mode`] seam the interactive REPL uses, with no
+/// line editor and no history.
+///
+/// Semantics chosen to match every SQL shell's `shell < script.sql`:
+///
+/// - statement accumulation and dot-commands are identical to the REPL
+///   (`.quit`/`.exit` stop the script early; `.tables` works);
+/// - the **first failing statement stops the script** and returns `Err`
+///   (unprinted here — `main` reports it and exits non-zero, so a
+///   pipeline sees the failure instead of scrolling past it);
+/// - EOF flushes any pending partial statement as though submitted
+///   (sqlite3's behavior; a dangling fragment without `;` still executes).
+pub fn run_batch(
+    conn: &mut Connection,
+    input: &mut impl BufRead,
+    out: &mut impl Write,
+) -> Result<()> {
+    let mut pending = String::new();
+    for line in input.lines() {
+        let line = line.map_err(Error::Io)?;
+        let action = plan_line(&pending, &line);
+        let flow = match action {
+            Action::Accumulate(next) => {
+                pending = next;
+                Flow::Continue
+            }
+            Action::Reset => {
+                pending.clear();
+                Flow::Continue
+            }
+            action => {
+                // ExecSql/commands submit the whole accumulated buffer;
+                // clear it so the next line starts a fresh statement (the
+                // interactive loop clears it the same way — a submitted
+                // statement never leaks into the next one).
+                pending.clear();
+                execute_action_with_mode(conn, &action, out, ErrorMode::Stop)?
+            }
+        };
+        if flow == Flow::Exit {
+            return Ok(());
+        }
+    }
+    // EOF with a non-empty pending fragment: submit it like sqlite3 does.
+    if !pending.trim().is_empty() {
+        let action = Action::ExecSql(pending);
+        execute_action_with_mode(conn, &action, out, ErrorMode::Stop)?;
+    }
+    Ok(())
 }
 
 /// Classify one input line against the current pending buffer.
@@ -116,7 +182,8 @@ pub fn plan_line(pending: &str, line: &str) -> Action {
     }
 }
 
-/// Perform `action`, writing output to `out`.
+/// Perform `action`, writing output to `out` (interactive semantics:
+/// statement errors are reported, not fatal).
 ///
 /// Server-side failures ([`Error::ServerResponse`]) and transport losses are
 /// printed in coded form and *do not* end the session — the shell keeps its
@@ -125,6 +192,18 @@ pub fn execute_action(
     conn: &mut Connection,
     action: &Action,
     out: &mut impl Write,
+) -> Result<Flow> {
+    execute_action_with_mode(conn, action, out, ErrorMode::Continue)
+}
+
+/// [`execute_action`] with an explicit [`ErrorMode`]: under [`ErrorMode::Stop`]
+/// the first statement failure propagates as `Err` (nothing printed here —
+/// the caller reports it) instead of being swallowed after printing.
+pub fn execute_action_with_mode(
+    conn: &mut Connection,
+    action: &Action,
+    out: &mut impl Write,
+    mode: ErrorMode,
 ) -> Result<Flow> {
     match action {
         Action::Quit => Ok(Flow::Exit),
@@ -138,11 +217,11 @@ pub fn execute_action(
             Ok(Flow::Continue)
         }
         Action::ListTables => {
-            print_sql_outcome(conn, LIST_TABLES_SQL, out)?;
+            print_sql_outcome(conn, LIST_TABLES_SQL, out, mode)?;
             Ok(Flow::Continue)
         }
         Action::ExecSql(sql) => {
-            print_sql_outcome(conn, sql, out)?;
+            print_sql_outcome(conn, sql, out, mode)?;
             Ok(Flow::Continue)
         }
     }
@@ -151,7 +230,16 @@ pub fn execute_action(
 /// Send one statement and render whatever comes back: an aligned table for
 /// result sets, a rows-affected note for empty schemas, or the server's
 /// coded error.
-fn print_sql_outcome(conn: &mut Connection, sql: &str, out: &mut impl Write) -> Result<()> {
+///
+/// Under [`ErrorMode::Continue`] the coded error is printed here and the
+/// loop continues; under [`ErrorMode::Stop`] it is returned unprinted so
+/// `atlas` can exit non-zero on the first failure of an unattended script.
+fn print_sql_outcome(
+    conn: &mut Connection,
+    sql: &str,
+    out: &mut impl Write,
+    mode: ErrorMode,
+) -> Result<()> {
     match conn.sql(sql) {
         Ok(result) => {
             writeln!(out, "{}", render_table(&result.columns, &result.rows)).map_err(Error::Io)?;
@@ -161,10 +249,13 @@ fn print_sql_outcome(conn: &mut Connection, sql: &str, out: &mut impl Write) -> 
             }
             Ok(())
         }
-        // Errors are output, not fatal: report and stay in the loop.
         Err(e @ Error::ServerResponse { .. }) | Err(e @ Error::ConnectionFailed(_)) => {
-            writeln!(out, "{}", e.display_coded()).map_err(Error::Io)?;
-            Ok(())
+            if mode == ErrorMode::Continue {
+                writeln!(out, "{}", e.display_coded()).map_err(Error::Io)?;
+                Ok(())
+            } else {
+                Err(e)
+            }
         }
         Err(e) => Err(e),
     }
@@ -279,6 +370,11 @@ pub fn run(conn: &mut Connection, config: ReplConfig) -> Result<()> {
                         Flow::Continue
                     }
                     action => {
+                        // ExecSql/commands submit the whole accumulated
+                        // buffer; clear it so the next line starts a fresh
+                        // statement (same rule as the batch loop — a
+                        // submitted statement never leaks into the next).
+                        pending.clear();
                         let mut out = stdout.lock();
                         execute_action(conn, &action, &mut out)?
                     }

@@ -11,7 +11,7 @@
 //! ASCII and Latin-script text but treats East Asian wide characters and
 //! emoji as width 1, so such cells may visually overflow their column. The
 //! `unicode-width` crate was deliberately skipped for v0 to keep the CLI
-//! dependency tree small; swapping [`display_width`] for a Unicode-aware
+//! dependency tree small; swapping `display_width` for a Unicode-aware
 //! implementation is local to this module.
 
 use atlas_server::proto::message::{ColumnDesc, ResultSet};

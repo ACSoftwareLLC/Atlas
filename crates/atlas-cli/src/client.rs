@@ -5,7 +5,8 @@
 //! consuming the codec from `atlas-server::proto` as a library per
 //! `docs/BATCHES.md`. One [`Connection`] performs the versioned handshake on
 //! connect, then multiplexes nothing: each [`Connection::sql`] sends one
-//! [`SqlRequest`] and collects the schema → rows-chunks → completion stream,
+//! [`SqlRequest`](atlas_server::proto::message::SqlRequest)
+//! and collects the schema → rows-chunks → completion stream,
 //! correlating every reply frame's `request_id` (ADR-0008 §1). Server error
 //! frames surface as [`Error::ServerResponse`]; unknown message types are
 //! skipped via their length prefix (ADR-0002 forward compatibility).

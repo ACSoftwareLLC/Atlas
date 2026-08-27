@@ -24,6 +24,7 @@ pub mod repl;
 pub use client::{ConnectOptions, Connection, SqlResult};
 pub use error::{Error, Result};
 pub use render::{render_result_set, render_table};
+pub use repl::{ErrorMode, Flow, run_batch};
 
 /// This crate's name, as addressed in logs and diagnostics.
 pub const NAME: &str = "atlas-cli";

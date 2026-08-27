@@ -9,7 +9,7 @@
 use atlas_cli::client::{ConnectOptions, Connection};
 use atlas_cli::error::{DOMAIN, Error};
 use atlas_cli::render::render_table;
-use atlas_cli::repl::{Action, Flow, LIST_TABLES_SQL, execute_action};
+use atlas_cli::repl::{Action, Flow, LIST_TABLES_SQL, execute_action, run_batch};
 use atlas_server::proto::{self};
 use atlas_server::session::SqlExecutor;
 use atlas_server::{EchoExecutor, Server};
@@ -202,6 +202,123 @@ fn server_error_action_prints_and_continues() {
     assert_eq!(
         String::from_utf8(out).unwrap(),
         "ERROR (0x0700/0x0005): server error (0x0100/0x0007): session error: boom\n"
+    );
+
+    server.shutdown().expect("clean shutdown");
+}
+
+// ---------------------------------------------------------------------------
+// Batch mode (B11, milestone 2.17): the non-interactive stdin loop driven
+// through the same plan/execute seam as the REPL, against the same
+// in-process server the other loopback tests use.
+// ---------------------------------------------------------------------------
+
+/// Happy script: statements accumulate until `;`, execute in order, render
+/// to `out`, and `.tables` works identically to the interactive shell.
+#[test]
+fn batch_mode_runs_script_through_the_plan_execute_seam() {
+    let server = spawn_stub();
+    let mut conn = Connection::connect(&ConnectOptions::v1(server.local_addr())).expect("connect");
+
+    let script = "select 'one';\nselect\n  'two';\n.tables\n";
+    let mut input = script.as_bytes();
+    let mut out = Vec::<u8>::new();
+    run_batch(&mut conn, &mut input, &mut out).expect("script runs");
+
+    let rendered = String::from_utf8(out).expect("utf8 output");
+    // First statement echoed whole (statement text is sent verbatim).
+    assert!(
+        rendered.contains("select 'one';"),
+        "first statement output missing: {rendered:?}"
+    );
+    // Continuation lines join into one statement and execute exactly once
+    // (interior spacing is preserved per B8's join rule, so match on the
+    // literal payload, not the padded cell).
+    assert_eq!(
+        rendered.matches("'two'").count(),
+        1,
+        "multiline statement must execute exactly once: {rendered:?}"
+    );
+    // .tables executed as its own statement — not concatenated onto the
+    // pending fragment (the regression this test pins).
+    assert!(
+        !rendered.contains("select .tables"),
+        "a submitted statement must not leak into the next: {rendered:?}"
+    );
+    assert!(
+        rendered.contains("sqlite_master"),
+        ".tables must run as the canned catalog query: {rendered:?}"
+    );
+    // The three statements produced exactly three rendered tables.
+    assert_eq!(
+        rendered.matches("result").count(),
+        3,
+        "three statements ran"
+    );
+
+    server.shutdown().expect("clean shutdown");
+}
+
+/// The B11 ruling's exit-code semantics: the first failing statement stops
+/// the script and surfaces as `Err` — nothing printed for it here (main
+/// reports it), and later lines never execute.
+#[test]
+fn batch_mode_stops_on_first_failure_and_skips_the_rest() {
+    let server = spawn_failing();
+    let mut conn = Connection::connect(&ConnectOptions::v1(server.local_addr())).expect("connect");
+
+    let script = "select 'first';\nselect 'will fail';\nselect 'never';\n";
+    let mut input = script.as_bytes();
+    let mut out = Vec::<u8>::new();
+    let err = run_batch(&mut conn, &mut input, &mut out).expect_err("stops on failure");
+
+    // The propagated error is the coded server response, printable by main.
+    assert!(matches!(err, Error::ServerResponse { .. }), "{err:?}");
+    assert_eq!(err.code(), (DOMAIN, 0x0005));
+    assert!(
+        err.display_coded().contains("(0x0100/0x0007)"),
+        "coded pair must survive to the caller: {}",
+        err.display_coded()
+    );
+
+    let rendered = String::from_utf8(out).expect("utf8 output");
+    assert!(
+        !rendered.contains("never"),
+        "lines after the failure must not execute: {rendered:?}"
+    );
+    assert!(
+        !rendered.contains("ERROR"),
+        "batch mode reports the failure via the return value, not by printing: {rendered:?}"
+    );
+
+    server.shutdown().expect("clean shutdown");
+}
+
+/// `.quit` in a script stops reading early; a trailing partial statement at
+/// EOF is submitted like sqlite3 does.
+#[test]
+fn batch_mode_quit_stops_early_and_eof_flushes_pending_fragment() {
+    let server = spawn_stub();
+    let mut conn = Connection::connect(&ConnectOptions::v1(server.local_addr())).expect("connect");
+
+    // .quit before any statement: nothing executes, Ok immediately.
+    let mut input = ".quit\nselect 'after';\n".as_bytes();
+    let mut out = Vec::<u8>::new();
+    run_batch(&mut conn, &mut input, &mut out).expect("quit is clean");
+    assert!(
+        out.is_empty(),
+        "nothing after .quit may execute: {:?}",
+        String::from_utf8_lossy(&out)
+    );
+
+    // Dangling fragment without ';' still executes at EOF.
+    let mut input = "select 'flushed'".as_bytes();
+    let mut out = Vec::<u8>::new();
+    run_batch(&mut conn, &mut input, &mut out).expect("flush is clean");
+    let rendered = String::from_utf8(out).expect("utf8");
+    assert!(
+        rendered.contains("select 'flushed'"),
+        "EOF must flush the pending fragment: {rendered:?}"
     );
 
     server.shutdown().expect("clean shutdown");
