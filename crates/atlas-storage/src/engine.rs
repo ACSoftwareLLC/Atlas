@@ -4,7 +4,7 @@
 //! [ADR-0001](../../../docs/adr/0001-embed-sqlite-per-node-engine.md)): table
 //! lifecycle, batched writes with explicit-rowid control ([ADR-0007](
 //! ../../../docs/adr/0007-replication-determinism.md)), predicate scans in
-//! the [`Value`](crate::value::Value) vocabulary ([ADR-0006](
+//! the [`Value`] vocabulary ([ADR-0006](
 //! ../../../docs/adr/0006-query-execution-boundary.md)), snapshot reads
 //! ([ADR-0003](../../../docs/adr/0003-consistency-model.md)), and an
 //! execute-SQL-text passthrough path. The trait is object-safe and
@@ -28,8 +28,9 @@ use crate::Result;
 /// The engine is authoritative for managed-table schema (per
 /// [ADR-0009](../../../docs/adr/0009-catalog-truth-and-ddl-atomicity.md));
 /// the catalog holds a reconciled projection of these. `affinity` is
-/// derived from `decl_type` via [`Affinity::from_decltype`]
-/// (https://sqlite.org/datatype3.html#affinity_name_examples).
+/// derived from `decl_type` via [`Affinity::from_decltype`] per SQLite's
+/// affinity-name rules
+/// (<https://sqlite.org/datatype3.html#affinity_name_examples>).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Column {
     /// Column name as declared (`CREATE TABLE` identifier).
@@ -146,7 +147,8 @@ pub trait Engine: Send {
     /// the ADR-0010 [`RowSource`] API. The predicate is expressed in the
     /// C1 [`Value`] vocabulary, never a SQL AST (ADR-0006). `None` scans
     /// everything. Rows arrive ordered by ascending `rowid` (keyset-
-    /// paginated batches; see [`crate::sqlite::SqliteRowSource`]).
+    /// paginated batches; see the SQLite backend's
+    /// `row_source` module, `atlas_storage::sqlite::row_source`).
     fn scan(
         &mut self,
         database: &str,

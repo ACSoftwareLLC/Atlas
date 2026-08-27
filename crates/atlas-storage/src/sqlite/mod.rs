@@ -26,7 +26,8 @@
 //! engine-side half of step 2.14), and `foreign_keys=ON`.
 //!
 //! Writes flow exclusively through the typed batch API; the SQL-text
-//! passthrough ([`SqlitePassthrough`]) is read-only per controller ruling
+//! passthrough (see the `passthrough` module,
+//! `atlas_storage::sqlite::passthrough`) is read-only per controller ruling
 //! for M2 (ADR-0007 determinism + step 2.14 durability; read-write routing
 //! lands in M3 per ADR-0006).
 //!

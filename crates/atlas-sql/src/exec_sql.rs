@@ -3,7 +3,7 @@
 //! [`execute`] is the single entry point from a parsed [`Statement`] to an
 //! outcome: DDL and DML become engine-trait calls; `SELECT` plans the
 //! trivial chain — sequential scan ([`ScanExec`] over
-//! [`Engine::scan`](atlas_storage::Engine::scan)) → filter → projection —
+//! [`Engine::scan`]) → filter → projection —
 //! and drains it to a materialized [`ResultSet`]. The operators themselves
 //! are sync pull sources per [ADR-0010](
 //! ../../../docs/adr/0010-executor-concurrency-model.md); per [ADR-0006](

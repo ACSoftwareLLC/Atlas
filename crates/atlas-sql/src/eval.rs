@@ -1,6 +1,6 @@
 //! SQLite-exact expression evaluation over batches (milestone 2.8).
 //!
-//! [`CompiledExpr`] is an [`Expr`](crate::ast::Expr) whose column references
+//! [`CompiledExpr`] is an [`Expr`] whose column references
 //! have been resolved to batch column indexes at operator-construction time
 //! (v0 resolution: by name against the scan schema). Evaluation is
 //! **batch-grain** per [ADR-0010](
@@ -18,9 +18,10 @@
 //! * **Value comparison ordering** — NULL < INTEGER/REAL < TEXT < BLOB;
 //!   numbers compare numerically across INTEGER/REAL (exactly, even past
 //!   2⁵³); text compares by memcmp (`BINARY` collation); blobs compare by
-//!   memcmp (https://sqlite.org/datatype3.html §4.1).
+//!   memcmp (<https://sqlite.org/datatype3.html> §4.1).
 //! * **Three-valued logic** — a comparison with a NULL operand is NULL;
-//!   `AND`/`OR`/`NOT` follow https://sqlite.org/lang_expr.html#booleanexpr:
+//!   `AND`/`OR`/`NOT` follow
+//!   <https://sqlite.org/lang_expr.html#booleanexpr>:
 //!   `FALSE AND unknown = FALSE`, `TRUE AND unknown = unknown`,
 //!   `TRUE OR unknown = TRUE`, `FALSE OR unknown = unknown`,
 //!   `NOT unknown = unknown`.
@@ -29,7 +30,7 @@
 //!   false; NULL is unknown.
 //! * **Arithmetic** (`+ - * / %`) — NULL propagates; operands coerce to
 //!   numeric (non-numeric text and blobs become 0,
-//!   https://sqlite.org/lang_expr.html#binaryops); mixed INTEGER/REAL runs
+//!   <https://sqlite.org/lang_expr.html#binaryops>); mixed INTEGER/REAL runs
 //!   in floating point; integer division/modulo by zero is NULL; **integer
 //!   overflow promotes to REAL rather than erroring** on this engine
 //!   generation (controller ruling for B9: follow the oracle; pre-3.47
@@ -42,7 +43,7 @@
 //!   NULL.
 //! * **Concatenation `||`** — NULL propagates; every non-NULL operand is
 //!   rendered as text and the result is always TEXT-class
-//!   (https://sqlite.org/lang_expr.html#concatop). Blob operands contribute
+//!   (<https://sqlite.org/lang_expr.html#concatop>). Blob operands contribute
 //!   their raw bytes; bytes that are not valid UTF-8 pass through
 //!   lossily-replaced because C1 models text as `String`
 //!   ([NOTE(concat-lossy)] below).
@@ -138,7 +139,7 @@ impl CompiledExpr {
     /// Evaluates as a `WHERE` predicate over a batch, returning a keep-mask:
     /// `true` only where the result is truthy. Rows evaluating to NULL or
     /// false are excluded, exactly as SQLite's `WHERE` discards
-    /// false-or-NULL (https://sqlite.org/lang_expr.html#booleanexpr).
+    /// false-or-NULL (<https://sqlite.org/lang_expr.html#booleanexpr>).
     pub fn eval_mask(&self, batch: &RowBatch) -> Result<Vec<bool>> {
         batch
             .rows

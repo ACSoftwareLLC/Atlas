@@ -16,7 +16,7 @@
 //!
 //! - **`.tables` request** — the canned catalog-listing query sent by the
 //!   CLI (B8) is served from the catalog projection (see
-//!   [`is_list_tables_request`]).
+//!   `is_list_tables_request` below).
 //! - **`CREATE TABLE`** — engine-first per ADR-0009 §3: the engine applies
 //!   and durably commits the schema *first*; only then is the catalog
 //!   projection refreshed from the applied schema and persisted atomically.
@@ -36,7 +36,7 @@
 //!   stream to the client within the configured chunk budget.
 //!
 //! Parse/resolution/execution failures travel as
-//! [`StatementError`](crate::session::StatementError) carrying each
+//! [`StatementError`] carrying each
 //! subsystem's registered `(domain, subcode)` pair (contract C5).
 //!
 //! Milestone: 2.14 (batch B10).

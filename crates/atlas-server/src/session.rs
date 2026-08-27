@@ -1,8 +1,9 @@
 //! Per-connection session loop (milestone 2.12; execution wired in B10).
 //!
 //! A session performs the ATLP versioned handshake, then dispatches frames:
-//! [`MessageType::SqlRequest`] executes against the pluggable [`SqlExecutor`]
-//! seam and answers with the schema → rows → completion stream (or an error
+//! [`message::MessageType::SqlRequest`] executes against the pluggable
+//! [`SqlExecutor`] seam and answers with the schema → rows → completion
+//! stream (or an error
 //! frame) echoing the request's correlation id per ADR-0008 §1. Unknown
 //! *request* types are answered with an `UnsupportedRequest`
 //! (`0x0100/0x0009`) error frame — never silently dropped (ADR-0008 §2);
@@ -119,11 +120,11 @@ fn probe_request_id(body: &[u8]) -> u64 {
 }
 
 /// Build the reply frames for one executed result set, streaming per
-/// ADR-0002: [`MessageType::ResultSchema`], then rows split into
-/// [`MessageType::RowsChunk`] bodies of at most `max_chunk_len` encoded
-/// bytes each ([`chunk_rows`], ADR-0008 §4 discipline), then a
-/// [`MessageType::QueryComplete`] completion frame carrying the result's
-/// [`message::ResultSet::rows_affected`].
+/// ADR-0002: [`message::MessageType::ResultSchema`], then rows split into
+/// [`message::MessageType::RowsChunk`] bodies of at most `max_chunk_len`
+/// encoded bytes each (`chunk_rows` below, ADR-0008 §4 discipline), then a
+/// [`message::MessageType::QueryComplete`] completion frame carrying the
+/// result's [`message::ResultSet::rows_affected`].
 ///
 /// All frames echo `request_id`. Small results normally fit one chunk;
 /// splitting exists for real query output. NOTE(last_insert_rowid): M2 does

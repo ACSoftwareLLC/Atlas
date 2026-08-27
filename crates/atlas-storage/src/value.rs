@@ -3,7 +3,7 @@
 //! This module pins **contract C1** in code (see `docs/BATCHES.md`), shared
 //! across crates: `Value` is the typed vocabulary used by predicate pushdown
 //! and execution, never a SQL AST (per ADR-0006). Affinity coercions follow
-//! SQLite's documented rules (https://sqlite.org/datatype3.html), and are
+//! SQLite's documented rules (<https://sqlite.org/datatype3.html>), and are
 //! intended to be differential-tested against a live SQLite oracle in a later
 //! batch.
 //!
@@ -131,7 +131,7 @@ impl From<&str> for Value {
 
 /// SQLite column affinity.
 ///
-/// See https://sqlite.org/datatype3.html#affinity_name_examples.
+/// See <https://sqlite.org/datatype3.html#affinity_name_examples>.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Affinity {
     /// TEXT affinity.

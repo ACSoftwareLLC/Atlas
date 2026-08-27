@@ -19,7 +19,8 @@
 //!
 //! Grouping parentheses are **desugared at parse time**: `Expr` carries no
 //! `Paren` node. Operator precedence is explicit in the tree, and the
-//! [`Display`] implementations re-insert the minimal parentheses needed to
+//! [`Display`](core::fmt::Display) implementations re-insert the minimal
+//! parentheses needed to
 //! preserve structure. This keeps parse → pretty-print → re-parse
 //! AST-equal, which the round-trip tests pin down.
 //!
