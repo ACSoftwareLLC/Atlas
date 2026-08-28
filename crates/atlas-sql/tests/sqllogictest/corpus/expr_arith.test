@@ -140,10 +140,18 @@ SELECT 1 || 2 FROM w WHERE s IS NULL
 ----
 12
 
-# Blob bytes concatenate into TEXT; the corpus stays ASCII-safe here
-# (non-UTF-8 results are the lossy-concat divergence, see
-# docs/conformance.md).
+# Blob bytes concatenate into TEXT (probed: SQLite's || returns TEXT
+# carrying the operands' exact bytes — x'41'||x'42' is TEXT "AB").
+# ASCII-safe blob concats round-trip through Atlas (C1 TEXT is UTF-8);
+# non-UTF-8 byte results are the lossy-concat divergence, recorded in
+# docs/conformance.md (owner: C1 text-as-bytes rework) since a grid
+# cannot spell them and no builtins exist to observe them yet.
 query T
 SELECT 'a' || 1 FROM w WHERE s IS NULL
 ----
 a1
+
+query T
+SELECT x'41' || x'42' FROM w WHERE s IS NULL
+----
+AB

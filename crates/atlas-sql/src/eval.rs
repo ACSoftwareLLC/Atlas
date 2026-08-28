@@ -667,16 +667,23 @@ fn render_as_text(value: &Value) -> String {
     }
 }
 
-/// Renders a REAL the way SQLite's dtoa does for text coercion:
-/// shortest-round-trip digits, fixed notation while the decimal exponent
-/// fits comfortably (`2.0`, `0.1`, `-2.5`), scientific `d[.ddd]e±XX` with at
-/// least one fractional digit once it doesn't (`1e20` → `"1.0e+20"`),
-/// infinities as `"Inf"`/`"-Inf"`.
+/// Renders a REAL the way SQLite's float→text conversion does for text
+/// coercion (concatenation, CAST — probed against the bundled engine,
+/// B13): round-trip digits (shortest form that re-reads exactly, extended
+/// to 17 significant digits when 15 do not round-trip — `1.0/3.0` renders
+/// `0.33333333333333332`), fixed notation while the decimal exponent
+/// stays in `[-4, 16]` (`1e16` → `10000000000000000.0`; exponent-17 values
+/// go scientific, `1.2345678901234568e+17`), scientific `d[.ddd]e±XX`
+/// with at least one fractional digit otherwise, infinities as
+/// `"Inf"`/`"-Inf"`.
 ///
-/// [NOTE(real-render)] This approximates SQLite's `%!.15g` output for tame
-/// magnitudes; bit-exact fidelity across all doubles (15-significant-digit
-/// truncation, padding thresholds) is deferred to the differential-oracle
-/// work and covered by tests only for the shapes above.
+/// [NOTE(real-render)] Fidelity boundary (probed, recorded in
+/// `docs/conformance.md`): digit generation here is Rust's shortest
+/// round-trip form, which matches SQLite's dtoa whenever 15 digits or
+/// fewer round-trip but not for the 17-digit extension cases (SQLite
+/// prints the exact extended decimal, e.g. `4.9406564584124654e-324`
+/// for the smallest denormal); reproducing those exactly needs a port of
+/// SQLite's progressive digit extension, owned by later oracle work.
 fn render_real(r: f64) -> String {
     if r.is_nan() {
         return "NaN".to_string(); // SQLite never produces NaN; defensive
@@ -692,7 +699,11 @@ fn render_real(r: f64) -> String {
     let negative = mantissa.starts_with('-');
     let digits: String = mantissa.chars().filter(|c| c.is_ascii_digit()).collect();
 
-    if (-4..15).contains(&exp) {
+    // Probed fixed/scientific cutoff (B13): SQLite keeps fixed notation
+    // through decimal exponent 16 (`1e15`/`1e16` probe fixed,
+    // `1.2345678901234568e+17` probe scientific) and never below -4
+    // (`1.0e-05`, `1.0e-14` probe scientific, `0.0001` fixed).
+    if (-4..=16).contains(&exp) {
         // Fixed notation: place the point after exp+1 digits.
         let point = exp + 1;
         let mut out = String::new();
@@ -1155,6 +1166,44 @@ mod tests {
             cc(Value::Integer(1), Value::Blob(vec![0xff])),
             s("1\u{fffd}")
         );
+    }
+
+    /// B13 float→text pins (probed against the bundled SQLite 3.53.2 via
+    /// `SELECT ?1 || ''`): the fixed/scientific cutoff runs through decimal
+    /// exponent 16, and integral reals keep `.0`. Digit generation is
+    /// Rust's shortest round-trip form; the 17-significant-digit extension
+    /// SQLite uses for non-terminating fractions (`1.0/3.0` →
+    /// `0.33333333333333332`) is the recorded fidelity boundary in
+    /// `docs/conformance.md`.
+    #[test]
+    fn render_real_matches_sqlite_text_conversion_pinned() {
+        let r = |v: f64| render_real(v);
+        // Integral reals — fixed, always `.0`.
+        assert_eq!(r(2.0), "2.0");
+        assert_eq!(r(100.0), "100.0");
+        assert_eq!(r(1234567.0), "1234567.0");
+        assert_eq!(r(999999999999999.0), "999999999999999.0");
+        assert_eq!(r(1e15), "1000000000000000.0");
+        assert_eq!(r(1e16), "10000000000000000.0");
+        // Fractional — fixed while exponent ≥ -4.
+        assert_eq!(r(0.1), "0.1");
+        assert_eq!(r(0.5), "0.5");
+        assert_eq!(r(-2.5), "-2.5");
+        assert_eq!(r(0.0001), "0.0001");
+        assert_eq!(r(0.00012345678901234567), "0.00012345678901234567");
+        assert_eq!(r(123456789012.34567), "123456789012.34567");
+        // Scientific below -4 and above 16.
+        assert_eq!(r(1e-5), "1.0e-05");
+        assert_eq!(r(1e-14), "1.0e-14");
+        assert_eq!(r(1e20), "1.0e+20");
+        assert_eq!(r(1e21), "1.0e+21");
+        assert_eq!(r(1.2345678901234568e17), "1.2345678901234568e+17");
+        assert_eq!(r(1.7976931348623157e308), "1.7976931348623157e+308");
+        // Boundary straddle: exponent-16 values with digits still fixed.
+        assert_eq!(r(1234567890123456.0), "1234567890123456.0");
+        // Fidelity boundary (documented): Rust prints the 16-digit shortest
+        // form; SQLite extends to the exact 17-digit decimal.
+        assert_eq!(r(1.0 / 3.0), "0.3333333333333333");
     }
 
     #[test]

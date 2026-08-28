@@ -62,6 +62,40 @@ SELECT b, c FROM defcols
 ----
 set 1.5
 
+# Explicit NULL is supplied, not omitted (grids cannot spell a NULL cell,
+# so the row's presence under this filter is the proof; the NULL itself is
+# pinned by the atlas-sql executor unit tests).
+statement ok
+INSERT INTO defcols (a, b) VALUES (NULL, 'explicit')
+
+query T
+SELECT b FROM defcols WHERE b = 'explicit'
+----
+explicit
+
+# Constant-expression defaults evaluate at insert (2 + 3 * 4 = 14).
+# Parenthesized per SQLite's DDL grammar (bare expression defaults are a
+# syntax error there; probed).
+statement ok
+CREATE TABLE exprdef (x INT DEFAULT (2 + 3 * 4), y INT)
+
+statement ok
+INSERT INTO exprdef (y) VALUES (0)
+
+query I
+SELECT x FROM exprdef
+----
+14
+
+# Non-constant defaults (column references): SQLite fully supports them
+# (DDL accepted, evaluated per-row at insert — probed). Atlas's milestone
+# 3.11 subset rejects them at CREATE TABLE with a clean Unsupported — a
+# recorded divergence in docs/conformance.md; this record pins Atlas's
+# rejection and is skipped by the oracle.
+skipif sqlite
+statement error
+CREATE TABLE baddef (a INT, b INT DEFAULT a)
+
 # Case-insensitive table/column addressing (SQLite identifiers).
 statement ok
 CREATE TABLE case_t (Alpha INT, beta TEXT)
