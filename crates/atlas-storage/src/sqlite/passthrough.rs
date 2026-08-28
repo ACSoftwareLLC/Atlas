@@ -4,7 +4,10 @@
 //! (`:memory:`), every table partition file is ATTACHed **read-only** via a
 //! `file:<path>?mode=ro` URI under the private alias `_atlas_<table>`, and
 //! a `TEMP VIEW <table>` over that alias makes unqualified names resolve —
-//! so joins across attached tables work. After building views the
+//! so joins across attached tables work. Aliases carry the LOGICAL table
+//! name (quoted per SQLite identifier rules); the attachment *path* is the
+//! percent-encoded layout directory (B13.5), so quoted identifiers with
+//! spaces/quotes resolve end-to-end. After building views the
 //! connection is pinned with `PRAGMA query_only=ON`; combined with the
 //! read-only attachments and unwritable temp views, writes through this
 //! path cannot succeed: durable mutation flows exclusively through the
@@ -22,7 +25,7 @@ use crate::Result;
 use crate::engine::{Column, QueryResult};
 use crate::error::Error;
 use crate::sqlite::convert::from_rusqlite;
-use crate::sqlite::ident::{file_uri, quote_ident};
+use crate::sqlite::ident::{encode_name, file_uri, quote_ident};
 use crate::value::Affinity;
 
 use std::path::Path;
@@ -69,7 +72,10 @@ impl SqlitePassthrough {
 
         for (table, columns) in tables {
             let alias = format!("_atlas_{table}");
-            let path = data_dir.join(database).join(table).join("p000.sqlite");
+            let path = data_dir
+                .join(encode_name(database)?)
+                .join(encode_name(table)?)
+                .join("p000.sqlite");
             // Read-only attachment: SQLite itself refuses any write to the
             // file through this alias.
             let uri = format!("{}?mode=ro", file_uri(&path));

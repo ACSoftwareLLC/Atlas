@@ -29,6 +29,11 @@ pub use engine::{
 pub use error::{Error, Result};
 pub use predicate::{Cmp, Predicate};
 pub use sqlite::SqliteEngine;
+/// Shared storage-layout name seam (B13.5): the logical-name policy and
+/// percent-encoding that directory components use. Re-exported so the
+/// catalog (projection) and server (discovery mirror) share one spelling
+/// instead of duplicating constants.
+pub use sqlite::ident::{decode_name, encode_name, validate_logical_name};
 pub use value::{Affinity, StorageClass, Value};
 
 /// This crate's name, as addressed in logs and diagnostics.

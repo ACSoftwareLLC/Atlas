@@ -23,7 +23,9 @@
 //! one directory per database, each containing `<table>/p000.sqlite`
 //! partitions — so databases are enumerated from the filesystem while table
 //! *schemas* always come from the engine trait itself (`Engine::scan`),
-//! never from reading SQLite files directly.
+//! never from reading SQLite files directly. Since B13.5 the directory
+//! components are percent-encoded forms of the logical names; discovery
+//! decodes them here ([`decode_storage_name`]).
 //!
 //! Milestone: 2.10, 2.14 (batch B10).
 
@@ -36,6 +38,7 @@ use atlas_catalog::model::{Catalog, ColumnDef, TableDef};
 use atlas_catalog::reconcile::{ReconcileMode, reconcile};
 use atlas_catalog::{Error as CatalogError, persist};
 use atlas_storage::engine::{Engine, TableSchema};
+use atlas_storage::{decode_name, encode_name};
 
 use crate::{Error, Result};
 
@@ -168,18 +171,20 @@ pub(crate) fn run(
     Ok(summary)
 }
 
-/// Databases = direct subdirectories of `data_dir` whose names fit the
-/// storage charset. Names outside it are foreign to this node and skipped,
-/// mirroring the engine's own discovery.
+/// Databases = direct subdirectories of `data_dir` whose names decode to
+/// engine-owned logical names (percent-encoding, B13.5). Names that do not
+/// decode are foreign to this node and skipped, mirroring the engine's own
+/// discovery (same shared `decode_name` seam — no mirrored constants since
+/// B13.5). Returns LOGICAL names.
 fn disk_databases(data_dir: &Path) -> Vec<String> {
     let mut names = Vec::new();
     if let Ok(entries) = fs::read_dir(data_dir) {
         for entry in entries.flatten() {
             if entry.path().is_dir()
-                && let Some(name) = entry.file_name().to_str()
-                && is_storage_name(name)
+                && let Some(dir) = entry.file_name().to_str()
+                && let Some(name) = decode_name(dir)
             {
-                names.push(name.to_owned());
+                names.push(name);
             }
         }
     }
@@ -188,18 +193,25 @@ fn disk_databases(data_dir: &Path) -> Vec<String> {
 }
 
 /// Tables of `db` = subdirectories holding a first partition file, again
-/// mirroring the engine's discovery rule (foreign names skipped).
+/// mirroring the engine's discovery rule (foreign names skipped). Returns
+/// LOGICAL names; `db` is the logical database name and its directory
+/// carries the encoded form (B13.5).
 fn disk_tables(data_dir: &Path, db: &str) -> Vec<String> {
+    // A name the engine would reject cannot have a directory, so treat
+    // encoding failure as "no tables".
+    let Ok(db_dir) = encode_name(db) else {
+        return Vec::new();
+    };
     let mut names = Vec::new();
-    if let Ok(entries) = fs::read_dir(data_dir.join(db)) {
+    if let Ok(entries) = fs::read_dir(data_dir.join(db_dir)) {
         for entry in entries.flatten() {
             let path = entry.path();
             if path.is_dir()
                 && path.join(PARTITION_FILE).is_file()
-                && let Some(name) = entry.file_name().to_str()
-                && is_storage_name(name)
+                && let Some(dir) = entry.file_name().to_str()
+                && let Some(name) = decode_name(dir)
             {
-                names.push(name.to_owned());
+                names.push(name);
             }
         }
     }
@@ -246,16 +258,6 @@ pub(crate) fn table_def_from_schema(name: &str, schema: &TableSchema, created_at
             })
             .collect(),
     }
-}
-
-/// Storage-layout name check mirroring the engine's `[A-Za-z0-9_-]+`
-/// validation (`atlas_storage::sqlite::ident::validate_logical_name`,
-/// which is crate-private): non-empty, ASCII alnum, `_`, `-`.
-fn is_storage_name(name: &str) -> bool {
-    !name.is_empty()
-        && name
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 
 fn unix_now() -> i64 {

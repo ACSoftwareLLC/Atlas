@@ -66,10 +66,11 @@ pub enum Error {
     #[error("i/o error: {0}")]
     Io(#[from] io::Error),
 
-    /// A logical name failed validation — empty, charset violation
-    /// (M2 storage layout allows `[A-Za-z0-9_-]` only), path traversal
-    /// attempt, or a column name colliding with a `rowid` alias
-    /// (`0x0300/0x000A`, appended in B3).
+    /// A logical name failed validation — path-shaped or control-laden
+    /// names, oversized encoded components, or a column name colliding
+    /// with a `rowid` alias (B13.5 widened the policy to printable UTF-8;
+    /// path safety moved into the encoder) (`0x0300/0x000A`, appended in
+    /// B3).
     #[error("invalid name: {0}")]
     InvalidName(String),
 

@@ -515,7 +515,11 @@ fn schema_variety_across_tables_affinity_and_null_storage() {
 /// | `INSERT INTO nobody …` | `0x0400/0x0005` | catalog table resolution |
 /// | `INSERT INTO t (ghost) …` | `0x0400/0x0006` | catalog column resolution |
 /// | `CREATE TABLE t …` (existing) | `0x0300/0x000C` | engine duplicate table |
-/// | `CREATE TABLE "bad name" …` | `0x0300/0x000A` | engine name validation |
+/// | `CREATE TABLE "../evil" …` | `0x0300/0x000A` | engine name validation (path-shaped) |
+///
+/// B13.5: printable quoted names (`"my table"`) are valid storage names
+/// now — percent-encoded into directory names — so the InvalidName probe
+/// uses a path-shaped name.
 ///
 /// `0x0100/*` statement-adjacent pairs (WireEncode `0x000A` on an
 /// oversized row) and the handshake/`0x0200/0x0005..0x0009` variants are
@@ -581,9 +585,9 @@ fn error_taxonomy_walk_matches_registered_codes_over_the_wire() {
             "duplicate typed CREATE TABLE",
         ),
         (
-            "CREATE TABLE \"bad name\" (a INT)",
+            "CREATE TABLE \"../evil\" (a INT)",
             (0x0300, 0x000A),
-            "table name outside the storage charset",
+            "path-shaped table name rejected by the storage layer",
         ),
     ];
 
