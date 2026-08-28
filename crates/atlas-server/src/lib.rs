@@ -25,7 +25,7 @@ pub mod reconcile;
 pub mod session;
 
 pub use error::{Error, Result};
-pub use executor::NodeExecutor;
+pub use executor::{NodeExecutor, StartupStats};
 pub use listener::Server;
 pub use session::{EchoExecutor, SqlExecutor, StatementError};
 

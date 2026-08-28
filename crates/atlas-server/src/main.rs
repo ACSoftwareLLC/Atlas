@@ -34,9 +34,11 @@ fn main() {
     }
 
     // Fail fast before binding: an unreconcilable data dir must not accept
-    // sessions (startup reconciliation per ADR-0009).
-    let node = match NodeExecutor::open(&cfg.data_dir) {
-        Ok(node) => node,
+    // sessions (startup reconciliation per ADR-0009). Timings surface in
+    // the listening line: `loaded N tables in T ms (load A, reconcile B)`.
+    let startup = std::time::Instant::now();
+    let (node, stats) = match NodeExecutor::open_with_stats(&cfg.data_dir) {
+        Ok(pair) => pair,
         Err(e) => {
             tracing::error!(error = %e, "failed to open node state");
             eprintln!("{e}");
@@ -65,7 +67,17 @@ fn main() {
         data_dir = %cfg.data_dir.display(),
         max_frame_len = cfg.max_frame_len,
         max_chunk_len = cfg.max_chunk_len,
-        "atlas-server listening (real execution wired; autocommit durability per 2.14)"
+        loaded_tables = stats.tables,
+        databases = stats.databases,
+        total_ms = startup.elapsed().as_millis(),
+        load_ms = stats.load_ms,
+        reconcile_ms = stats.reconcile_ms,
+        "atlas-server listening: loaded {} tables in {} ms (load {}, reconcile {}) \
+         [real execution wired; autocommit durability per 2.14]",
+        stats.tables,
+        startup.elapsed().as_millis(),
+        stats.load_ms,
+        stats.reconcile_ms
     );
 
     // Keep the node handle alive for the process lifetime (its Arc is shared

@@ -80,16 +80,46 @@ struct NodeState {
     data_dir: PathBuf,
 }
 
+/// Phase timings and counts from one node open (startup observability):
+/// each phase is wall-clock elapsed, `Instant`-based. Surfaced by the
+/// binary as a `loaded … in … ms` log line; embedders get it from
+/// [`NodeExecutor::open_with_stats`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StartupStats {
+    /// Milliseconds spent opening the engine (directory scan) and
+    /// loading the catalog projection.
+    pub load_ms: u128,
+    /// Milliseconds spent in startup reconciliation (ADR-0009).
+    pub reconcile_ms: u128,
+    /// Total tables in the reconciled catalog projection across all
+    /// databases (what `loaded N tables` reports).
+    pub tables: usize,
+    /// Databases in the projection.
+    pub databases: usize,
+}
+
 impl NodeExecutor {
     /// Opens a node over `data_dir`: loads the catalog projection, runs
     /// startup reconciliation against engine truth ([`reconcile`]), and
     /// fails fast before serving if either subsystem is unusable.
     pub fn open(data_dir: impl AsRef<Path>) -> crate::Result<Self> {
+        Self::open_with_stats(data_dir).map(|(node, _)| node)
+    }
+
+    /// As [`NodeExecutor::open`], also returning the [`StartupStats`] of
+    /// the phases the open spent its time on (engine+catalog load,
+    /// reconcile) plus the reconciled table/database counts.
+    pub fn open_with_stats(data_dir: impl AsRef<Path>) -> crate::Result<(Self, StartupStats)> {
+        let t0 = std::time::Instant::now();
         let data_dir = data_dir.as_ref();
         let mut engine = SqliteEngine::open(data_dir).map_err(|e| Error::Storage(e.to_string()))?;
         let mut catalog = persist::load(data_dir).map_err(|e| Error::Catalog(e.to_string()))?;
+        let load_ms = t0.elapsed().as_millis();
+
+        let t1 = std::time::Instant::now();
         // `&mut SqliteEngine` coerces to the trait object reconcile works over.
         let summary = reconcile::run(data_dir, &mut engine, &mut catalog)?;
+        let reconcile_ms = t1.elapsed().as_millis();
         if !summary.is_clean() {
             tracing::info!(
                 databases = summary.databases,
@@ -104,13 +134,31 @@ impl NodeExecutor {
                 "startup reconciliation clean"
             );
         }
-        Ok(Self {
-            state: Arc::new(Mutex::new(NodeState {
-                engine: Box::new(engine),
-                catalog,
-                data_dir: data_dir.to_path_buf(),
-            })),
-        })
+        let tables: usize = catalog
+            .list_databases()
+            .iter()
+            .map(|name| {
+                catalog
+                    .database(name)
+                    .map(|db| db.tables.len())
+                    .unwrap_or(0)
+            })
+            .sum();
+        Ok((
+            Self {
+                state: Arc::new(Mutex::new(NodeState {
+                    engine: Box::new(engine),
+                    catalog,
+                    data_dir: data_dir.to_path_buf(),
+                })),
+            },
+            StartupStats {
+                load_ms,
+                reconcile_ms,
+                tables,
+                databases: summary.databases,
+            },
+        ))
     }
 
     /// The pluggable executor closure for [`crate::listener::Server::bind`].
