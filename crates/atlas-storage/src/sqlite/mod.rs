@@ -1156,4 +1156,161 @@ mod tests {
         let result = engine.query_sql("d", "SELECT COUNT(*) FROM t").unwrap();
         assert_eq!(result.rows, vec![vec![Value::Integer(0)]]);
     }
+
+    /// Milestone 3.4 preview (B13): table and database names resolve
+    /// case-insensitively (ASCII fold, SQLite identifier rules) while the
+    /// declared spelling survives in the registry, paths, and DDL.
+    #[test]
+    fn table_and_database_names_resolve_case_insensitively() {
+        let tmp = TempDir::new("casefold");
+        let mut engine = SqliteEngine::open(tmp.0.join("data")).expect("open");
+        engine
+            .create_table("metrics", "Readings", &schema(&[("label", "TEXT")]))
+            .expect("create");
+
+        // Case-variant inserts and scans hit the same partition.
+        engine
+            .insert_batch(
+                "METRICS",
+                "rEADINGS",
+                &[InputRow {
+                    rowid: None,
+                    values: vec![Value::Text("x".into())],
+                }],
+            )
+            .expect("insert via case variant");
+        let mut scan = engine.scan("metrics", "READINGS", None).expect("scan");
+        assert_eq!(drain(scan.as_mut()).len(), 1);
+
+        // Cross-case duplicate CREATE is a duplicate (probe: SQLite rejects
+        // `CREATE TABLE case_t` when `CASE_T` exists).
+        assert!(matches!(
+            engine.create_table("metrics", "READINGS", &schema(&[("label", "TEXT")])),
+            Err(Error::DuplicateTable(_))
+        ));
+
+        // Declared spelling is what persists: the directory and the
+        // registry key stay `Readings`, and reopening rediscovers it.
+        drop(engine);
+        let mut engine = SqliteEngine::open(tmp.0.join("data")).expect("reopen");
+        let mut scan = engine
+            .scan("Metrics", "readings", None)
+            .expect("scan after reopen");
+        assert_eq!(drain(scan.as_mut()).len(), 1);
+    }
+
+    /// Milestone 3.11 preview (B13): `DEFAULT` SQL text emitted into the
+    /// partition DDL persists and `table_info` round-trips `dflt_value`
+    /// back into the engine schema. The typed batch API always binds every
+    /// column explicitly (an omitted column is not expressible there), so
+    /// default *fill* lives in the executor (atlas-sql `insert`), which
+    /// distinguishes omitted columns and evaluates their defaults; see the
+    /// corpus `defcols` records and `atlas-sql` tests.
+    #[test]
+    fn default_sql_round_trips_through_the_partition_ddl() {
+        let tmp = TempDir::new("defaults");
+        let mut engine = SqliteEngine::open(tmp.0.join("data")).expect("open");
+        let col = |name: &str, decl: &str, dflt: Option<&str>| Column {
+            name: name.to_owned(),
+            decl_type: decl.to_owned(),
+            affinity: Affinity::from_decltype(decl),
+            not_null: false,
+            primary_key: false,
+            default_sql: dflt.map(str::to_owned),
+        };
+        engine
+            .create_table(
+                "d",
+                "defcols",
+                &TableSchema {
+                    columns: vec![
+                        col("a", "INT", Some("-1")),
+                        col("b", "TEXT", Some("'none'")),
+                        col("c", "REAL", Some("1.5")),
+                        col("n", "INT", None),
+                    ],
+                },
+            )
+            .expect("create");
+
+        // table_info round-trips the default text (schema read-back).
+        let (_, cols) = engine.table_schema("d", "defcols").expect("schema");
+        assert_eq!(cols[0].default_sql.as_deref(), Some("-1"));
+        assert_eq!(cols[1].default_sql.as_deref(), Some("'none'"));
+        assert_eq!(cols[2].default_sql.as_deref(), Some("1.5"));
+        assert_eq!(cols[3].default_sql, None);
+
+        // Reopen: defaults live in the partition's DDL, so they survive.
+        drop(engine);
+        let mut engine = SqliteEngine::open(tmp.0.join("data")).expect("reopen");
+        let (_, cols) = engine.table_schema("d", "DEFCOLS").expect("schema");
+        assert_eq!(cols[1].default_sql.as_deref(), Some("'none'"));
+    }
+
+    /// Milestone 3.11 preview (B13): `last_insert_rowid` reads from the
+    /// writer connection that performed the insert — SQLite's
+    /// per-connection semantics (probe: last row of the batch, explicit
+    /// rowids echoed, other connections unaffected).
+    #[test]
+    fn last_insert_rowid_tracks_the_writer_connection() {
+        let tmp = TempDir::new("lir");
+        let mut engine = SqliteEngine::open(tmp.0.join("data")).expect("open");
+        engine
+            .create_table("d", "t", &schema(&[("v", "INTEGER")]))
+            .expect("create");
+
+        // Batch of autoassigned rows: 1..=3, last is 3.
+        engine
+            .insert_batch(
+                "d",
+                "t",
+                &[
+                    InputRow {
+                        rowid: None,
+                        values: vec![Value::Integer(1)],
+                    },
+                    InputRow {
+                        rowid: None,
+                        values: vec![Value::Integer(2)],
+                    },
+                    InputRow {
+                        rowid: None,
+                        values: vec![Value::Integer(3)],
+                    },
+                ],
+            )
+            .expect("insert");
+        assert_eq!(engine.last_insert_rowid("d", "t").unwrap(), 3);
+
+        // Explicit rowids echo back.
+        engine
+            .insert_batch(
+                "d",
+                "t",
+                &[InputRow {
+                    rowid: Some(55),
+                    values: vec![Value::Integer(4)],
+                }],
+            )
+            .expect("insert");
+        assert_eq!(engine.last_insert_rowid("d", "T").unwrap(), 55);
+
+        // Per-connection isolation: a scan's dedicated read connection and
+        // a second table's writer do not disturb this table's value.
+        engine
+            .create_table("d", "u", &schema(&[("v", "INTEGER")]))
+            .expect("create u");
+        engine
+            .insert_batch(
+                "d",
+                "u",
+                &[InputRow {
+                    rowid: None,
+                    values: vec![Value::Integer(9)],
+                }],
+            )
+            .expect("insert u");
+        assert_eq!(engine.last_insert_rowid("d", "u").unwrap(), 1);
+        assert_eq!(engine.last_insert_rowid("d", "t").unwrap(), 55);
+    }
 }

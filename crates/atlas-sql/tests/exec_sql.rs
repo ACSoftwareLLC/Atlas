@@ -373,3 +373,92 @@ fn select_drains_multiple_engine_batches() {
         ]
     );
 }
+
+/// Milestone 3.11 preview (B13, oracle-probed): omitted columns take their
+/// declared DEFAULT (constant expressions evaluated at insert, affinity
+/// applied); explicitly supplied values — including explicit NULL — are
+/// never overwritten; columns without DEFAULT stay NULL. Also covers
+/// case-insensitive table addressing (3.4) on the same insert path.
+#[test]
+fn insert_fills_defaults_for_omitted_columns_only() {
+    let (_dir, mut e) = setup();
+    run(
+        &mut e,
+        "CREATE TABLE defcols (a INT DEFAULT -1, b TEXT DEFAULT 'none', \
+         c REAL DEFAULT 1.5, d INT DEFAULT '7', n INT)",
+    );
+    run(&mut e, "INSERT INTO DEFCOLS (b) VALUES ('set')");
+
+    let rs = query(&mut e, "SELECT a, b, c, d, n FROM defcols");
+    assert_eq!(
+        rs.rows,
+        vec![vec![
+            Value::Integer(-1), // omitted → constant default
+            text("set"),        // supplied
+            Value::Real(1.5),   // omitted → default, REAL affinity
+            Value::Integer(7),  // omitted → text default coerced by INT affinity
+            Value::Null,        // no default → NULL
+        ]]
+    );
+
+    // An explicit NULL stays NULL even when a DEFAULT exists (SQLite
+    // distinguishes omitted from explicitly-NULL).
+    run(&mut e, "INSERT INTO defcols (a, b) VALUES (NULL, 'x')");
+    let rs = query(&mut e, "SELECT a FROM defcols WHERE b = 'x'");
+    assert_eq!(rs.rows, vec![vec![Value::Null]]);
+
+    // Positional (no column list) inserts are fully supplied: defaults do
+    // not apply, values land as given.
+    run(&mut e, "INSERT INTO defcols VALUES (5, 'pos', 2.5, 9, 1)");
+    let rs = query(&mut e, "SELECT a, b FROM defcols WHERE b = 'pos'");
+    assert_eq!(rs.rows, vec![vec![Value::Integer(5), text("pos")]]);
+
+    // Default expressions may be constant sub-expressions, not just
+    // literals: SQLite only accepts them parenthesized in DDL (probe:
+    // `DEFAULT 1+2` is a syntax error there), so the engine schema wraps
+    // non-literal defaults and the executor evaluates at insert
+    // (2 + 3 * 4 = 14).
+    run(
+        &mut e,
+        "CREATE TABLE exprdef (x INT DEFAULT 2 + 3 * 4, y INT)",
+    );
+    run(&mut e, "INSERT INTO exprdef (y) VALUES (0)");
+    let rs = query(&mut e, "SELECT x FROM exprdef");
+    assert_eq!(rs.rows, vec![vec![Value::Integer(14)]]);
+    // Non-constant defaults are a clean rejection at CREATE TABLE
+    // (column references are not insert-time constants).
+    let err = expect_exec_err(&mut e, "CREATE TABLE baddef (a INT, b INT DEFAULT a)");
+    assert!(
+        matches!(err, atlas_sql::Error::Unsupported(ref m) if m.contains("DEFAULT")),
+        "got {err:?}"
+    );
+}
+
+/// Milestone 3.11 preview (B13): `last_insert_rowid` flows through the
+/// executor outcome — the batch's final row (explicit or autoassigned),
+/// per the probe (SQLite echoes the last rowid of the statement).
+#[test]
+fn insert_outcome_carries_last_insert_rowid() {
+    let (_dir, mut e) = setup();
+    run(&mut e, "CREATE TABLE t (v TEXT)");
+    match run(&mut e, "INSERT INTO t VALUES ('a'), ('b'), ('c')") {
+        ExecOut::Inserted { rows, last_rowid } => {
+            assert_eq!(rows, 3);
+            assert_eq!(last_rowid, 3);
+        }
+        other => panic!("expected insert outcome, got {other:?}"),
+    }
+    match run(&mut e, "INSERT INTO t VALUES ('d')") {
+        ExecOut::Inserted { last_rowid, .. } => assert_eq!(last_rowid, 4),
+        other => panic!("expected insert outcome, got {other:?}"),
+    }
+    // Explicit rowids echo through the same path.
+    run(&mut e, "CREATE TABLE ids (id INTEGER PRIMARY KEY, v TEXT)");
+    match run(&mut e, "INSERT INTO ids VALUES (10, 'x'), (2, 'y')") {
+        ExecOut::Inserted { rows, last_rowid } => {
+            assert_eq!(rows, 2);
+            assert_eq!(last_rowid, 2);
+        }
+        other => panic!("expected insert outcome, got {other:?}"),
+    }
+}

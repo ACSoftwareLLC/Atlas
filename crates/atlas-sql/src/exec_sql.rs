@@ -98,7 +98,7 @@ fn create_table(
     defs: &[ColumnDef],
     if_not_exists: bool,
 ) -> Result<ExecOut> {
-    let schema = table_schema(defs);
+    let schema = table_schema(defs)?;
     match engine.create_table(database, name, &schema) {
         Ok(()) => Ok(ExecOut::Created),
         // CREATE TABLE IF NOT EXISTS tolerates an existing table, exactly
@@ -113,30 +113,69 @@ fn create_table(
 /// Composition seam extracted for batch B10's engine-first DDL (ADR-0009):
 /// the server applies this schema to the engine *before* refreshing the
 /// catalog projection, so both entry paths share one affinity/constraint
-/// mapping. NOTE(defaults): same M2 limits as [`execute_in`] — `DEFAULT`
-/// expressions are parsed but not retained by the engine schema.
-pub fn table_schema(defs: &[ColumnDef]) -> TableSchema {
-    TableSchema {
+/// mapping and one `DEFAULT` policy.
+///
+/// Fails with [`Error::Unsupported`] when a `DEFAULT` expression is not a
+/// constant (it references a column): defaults are evaluated once per
+/// omitted-column at insert time against no input row, so a column
+/// reference could never resolve — a clean rejection at CREATE TABLE beats
+/// a per-insert failure (milestone 3.11 preview, B13).
+pub fn table_schema(defs: &[ColumnDef]) -> Result<TableSchema> {
+    for def in defs {
+        if let Some(default) = &def.default
+            && !is_constant_expr(default)
+        {
+            return Err(Error::Unsupported(format!(
+                "column {} DEFAULT {} is not a constant expression; \
+                 only literal and constant-expression defaults are supported",
+                def.name,
+                crate::ast::expr_sql(default)
+            )));
+        }
+    }
+    Ok(TableSchema {
         columns: defs.iter().map(engine_column).collect(),
+    })
+}
+
+/// True when `expr` mentions no column reference (literal trees, unary
+/// and binary operations over literals). This subset's only named operand
+/// is [`Expr::ColumnRef`]; future name-carrying variants must join here.
+fn is_constant_expr(expr: &Expr) -> bool {
+    match expr {
+        Expr::Literal(_) => true,
+        Expr::ColumnRef { .. } => false,
+        Expr::BinaryOp { lhs, rhs, .. } => is_constant_expr(lhs) && is_constant_expr(rhs),
+        Expr::UnaryOp { expr, .. } => is_constant_expr(expr),
     }
 }
 
 /// Maps a parsed column definition onto the engine schema column; affinity
 /// derives from the declared type via SQLite's table (empty declaration →
 /// BLOB affinity). `DEFAULT` expressions are carried as canonical SQL text
-/// (milestone 3.11 preview, B13): the embedded engine re-emits them into
-/// its DDL, so SQLite itself fills omitted columns on INSERT — no
-/// executor-side fill, matching the "the engine is the oracle" posture.
+/// (milestone 3.11 preview, B13): literal defaults ride bare; non-literal
+/// constant expressions ride parenthesized (SQLite's DDL grammar only
+/// accepts parenthesized expression defaults — probed against the bundled
+/// engine: `DEFAULT 1+2` is a syntax error, `DEFAULT (1+2)` is not), and
+/// the same text is what the executor re-evaluates for omitted columns.
 fn engine_column(def: &ColumnDef) -> Column {
     let decl_type = def.decltype.clone().unwrap_or_default();
     let affinity = Affinity::from_decltype(&decl_type);
+    let default_sql = def.default.as_ref().map(|expr| {
+        let text = crate::ast::expr_sql(expr);
+        match expr {
+            Expr::Literal(_) => text,
+            // Parenthesized expression default (SQLite DDL grammar).
+            _ => format!("({text})"),
+        }
+    });
     Column {
         name: def.name.clone(),
         decl_type,
         affinity,
         not_null: def.not_null,
         primary_key: def.primary_key,
-        default_sql: def.default.as_ref().map(crate::ast::expr_sql),
+        default_sql,
     }
 }
 

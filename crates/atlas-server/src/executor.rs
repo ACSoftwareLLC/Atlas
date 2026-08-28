@@ -194,7 +194,7 @@ fn create_table(
     defs: &[AstColumnDef],
     if_not_exists: bool,
 ) -> std::result::Result<ResultSet, StatementError> {
-    let schema = exec_sql::table_schema(defs);
+    let schema = exec_sql::table_schema(defs).map_err(sql_error)?;
     match s.engine.create_table(SESSION_DATABASE, name, &schema) {
         Ok(()) => {}
         // IF NOT EXISTS mirrors SQLite: an existing table is a no-op success

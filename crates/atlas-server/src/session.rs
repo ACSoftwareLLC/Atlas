@@ -155,7 +155,7 @@ pub fn build_result_frames(
         message::encode_query_complete(&message::QueryComplete {
             request_id,
             rows_affected: set.rows_affected,
-            last_insert_rowid: 0,
+            last_insert_rowid: set.last_insert_rowid,
         }),
     ));
     Ok(frames)
