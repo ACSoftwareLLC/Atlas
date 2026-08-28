@@ -239,6 +239,7 @@ pub(crate) fn table_def_from_schema(name: &str, schema: &TableSchema, created_at
                 affinity: c.affinity,
                 not_null: c.not_null,
                 primary_key: c.primary_key,
+                default_sql: c.default_sql.clone(),
                 rowid_alias: c.primary_key
                     && pk_count == 1
                     && c.decl_type.trim().eq_ignore_ascii_case("INTEGER"),
@@ -282,6 +283,7 @@ mod tests {
                     affinity: atlas_storage::value::Affinity::Integer,
                     not_null: false,
                     primary_key: true,
+                    default_sql: None,
                 },
                 Column {
                     name: "name".into(),
@@ -289,6 +291,7 @@ mod tests {
                     affinity: atlas_storage::value::Affinity::Text,
                     not_null: false,
                     primary_key: false,
+                    default_sql: None,
                 },
             ],
         };
@@ -296,6 +299,7 @@ mod tests {
             columns: vec![Column {
                 name: "ts".into(),
                 decl_type: "INTEGER".into(),
+                default_sql: None,
                 affinity: atlas_storage::value::Affinity::Integer,
                 not_null: false,
                 primary_key: false,
@@ -407,6 +411,7 @@ mod tests {
                         not_null: false,
                         primary_key: false,
                         rowid_alias: false,
+                        default_sql: None,
                     }],
                 },
             )
@@ -424,6 +429,7 @@ mod tests {
                     columns: vec![Column {
                         name: "id".into(),
                         decl_type: "INTEGER".into(),
+                        default_sql: None,
                         affinity: atlas_storage::value::Affinity::Integer,
                         not_null: true,
                         primary_key: true,

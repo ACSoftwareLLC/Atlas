@@ -504,6 +504,15 @@ impl fmt::Display for ColumnDef {
     }
 }
 
+/// Renders an expression back to canonical SQLite-dialect SQL text
+/// (used to carry `DEFAULT` expressions across the engine boundary as
+/// re-emittable text; milestone 3.11 preview, B13).
+pub fn expr_sql(expr: &Expr) -> String {
+    let mut out = String::new();
+    write_expr(&mut out, expr, 0).expect("String write cannot fail");
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -138,6 +138,18 @@ impl Baseline {
 /// ratchet holds. The message names the regressed records (or the gain, so
 /// the next run can re-baseline).
 pub fn check(run: &AtlasRun, base: &Baseline) -> Result<(), String> {
+    // Denominator integrity (B13 / review I1): a corpus that SHRANK would
+    // keep `passed` flat while the rate silently "improves". Shrinkage
+    // must fail loudly and force an explicit re-baseline; growth stays
+    // tolerated (new records may fail until implemented).
+    if run.stats.records < base.atlas.records {
+        return Err(format!(
+            "sqllogictest ratchet: corpus record count shrank {} -> {}; \
+             removing records is not a fix — re-baseline explicitly with \
+             ATLAS_SLT_UPDATE_BASELINE=1 only if the removal is justified",
+            base.atlas.records, run.stats.records
+        ));
+    }
     if run.stats.passed < base.atlas.passed {
         let mut msg = format!(
             "sqllogictest ratchet: Atlas-mode pass count regressed {} -> {} of {} records\n",

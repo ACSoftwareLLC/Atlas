@@ -100,6 +100,7 @@ mod tests {
                         not_null: true,
                         primary_key: true,
                         rowid_alias: true,
+                        default_sql: None,
                     },
                     ColumnDef {
                         name: "email".to_string(),
@@ -107,6 +108,7 @@ mod tests {
                         not_null: true,
                         primary_key: false,
                         rowid_alias: false,
+                        default_sql: None,
                     },
                 ],
             },
@@ -125,6 +127,7 @@ mod tests {
                         not_null: true,
                         primary_key: false,
                         rowid_alias: false,
+                        default_sql: None,
                     },
                     ColumnDef {
                         name: "kind".to_string(),
@@ -132,6 +135,7 @@ mod tests {
                         not_null: false,
                         primary_key: false,
                         rowid_alias: false,
+                        default_sql: None,
                     },
                     ColumnDef {
                         name: "value".to_string(),
@@ -139,6 +143,7 @@ mod tests {
                         not_null: false,
                         primary_key: false,
                         rowid_alias: false,
+                        default_sql: None,
                     },
                     ColumnDef {
                         name: "payload".to_string(),
@@ -146,6 +151,7 @@ mod tests {
                         not_null: false,
                         primary_key: false,
                         rowid_alias: false,
+                        default_sql: None,
                     },
                 ],
             },

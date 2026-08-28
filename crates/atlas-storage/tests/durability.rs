@@ -66,6 +66,7 @@ fn schema_batches() -> atlas_storage::TableSchema {
         affinity: atlas_storage::Affinity::from_decltype("INTEGER"),
         not_null: true,
         primary_key: false,
+        default_sql: None,
     };
     atlas_storage::TableSchema {
         columns: vec![col("batch_no"), col("seq")],

@@ -163,7 +163,7 @@ impl DB for AtlasDb {
                     rows,
                 })
             }
-            ExecOut::Inserted { rows } => Ok(DBOutput::StatementComplete(rows as u64)),
+            ExecOut::Inserted { rows, .. } => Ok(DBOutput::StatementComplete(rows as u64)),
             ExecOut::Created => Ok(DBOutput::StatementComplete(0)),
         }
     }

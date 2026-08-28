@@ -50,6 +50,19 @@ pub fn parse_statement(sql: &str) -> Result<Statement> {
     parser.statement()
 }
 
+/// Parses a standalone expression (used to re-parse persisted `DEFAULT`
+/// SQL text back into an [`Expr`] at insert time; milestone 3.11 preview,
+/// B13). The full text must be exactly one expression.
+pub fn parse_expr(sql: &str) -> Result<crate::ast::Expr> {
+    let tokens = tokenize(sql)?;
+    let mut parser = Parser { tokens, idx: 0 };
+    let expr = parser.expr()?;
+    if !matches!(parser.cur_kind(), TokenKind::Eof) {
+        return parser.parse_error("unexpected trailing input after expression");
+    }
+    Ok(expr)
+}
+
 struct Parser {
     tokens: Vec<Token>,
     idx: usize,

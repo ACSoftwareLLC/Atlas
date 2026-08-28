@@ -164,7 +164,9 @@ fn route(s: &mut NodeState, stmt: Statement) -> std::result::Result<ResultSet, S
                 resolve_insert_targets(&s.catalog, table, columns.as_deref())?;
             }
             match exec_sql::execute_in(s.engine.as_mut(), SESSION_DATABASE, stmt) {
-                Ok(ExecOut::Inserted { rows }) => Ok(empty_set(rows as i64)),
+                Ok(ExecOut::Inserted { rows, last_rowid }) => {
+                    Ok(empty_set_with_rowid(rows as i64, last_rowid))
+                }
                 Ok(other) => Err(StatementError::from(Error::Session(format!(
                     "unexpected outcome for INSERT: {other:?}"
                 )))),
@@ -272,6 +274,7 @@ fn list_tables(catalog: &Catalog) -> std::result::Result<ResultSet, StatementErr
             .map(|name| vec![Value::Text(name)])
             .collect(),
         rows_affected: 0,
+        last_insert_rowid: 0,
     })
 }
 
@@ -296,10 +299,17 @@ fn is_list_tables_request(sql: &str) -> bool {
 /// An empty result carrying a mutation count (DML/DDL outcomes): clients
 /// render "(no results)" plus rows-affected from the completion frame.
 fn empty_set(rows_affected: i64) -> ResultSet {
+    empty_set_with_rowid(rows_affected, 0)
+}
+
+/// As [`empty_set`], carrying SQLite's `last_insert_rowid()` for INSERT
+/// outcomes (milestone 3.11 preview, B13).
+fn empty_set_with_rowid(rows_affected: i64, last_insert_rowid: i64) -> ResultSet {
     ResultSet {
         columns: Vec::new(),
         rows: Vec::new(),
         rows_affected,
+        last_insert_rowid,
     }
 }
 
@@ -322,6 +332,7 @@ fn to_message_set(rs: &exec_sql::ResultSet) -> ResultSet {
             .collect(),
         rows: rs.rows.clone(),
         rows_affected: 0,
+        last_insert_rowid: 0,
     }
 }
 

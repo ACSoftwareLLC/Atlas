@@ -91,6 +91,11 @@ pub struct ResultSet {
     /// engine after its durable commit (step 2.14); 0 otherwise. Mirrored
     /// into the terminal [`QueryComplete`] frame (appended by B10).
     pub rows_affected: i64,
+    /// SQLite `last_insert_rowid()` for the statement, when it was an
+    /// INSERT (milestone 3.11 preview, B13). Internal-only: carried into
+    /// the [`QueryComplete`] frame's identically-named wire field; not
+    /// itself encoded per-row.
+    pub last_insert_rowid: i64,
 }
 
 /// Client → server: execute SQL text (`0x0001`).
@@ -610,6 +615,7 @@ mod tests {
                 vec![Value::Null, Value::Blob(vec![1, 2, 3])],
             ],
             rows_affected: 0,
+            last_insert_rowid: 0,
         };
 
         let schema_body = encode_result_schema(&ResultSchema {
@@ -643,6 +649,7 @@ mod tests {
             columns: vec![],
             rows: vec![],
             rows_affected: 3,
+            last_insert_rowid: 0,
         };
         assert_eq!(set.rows_affected, 3);
     }

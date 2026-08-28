@@ -62,7 +62,12 @@ fn create_insert_select_wildcard_end_to_end() {
             &mut e,
             "INSERT INTO people (name, score) VALUES ('ann', 2.5), ('bob', 1.0), ('cy', 3.25)"
         ),
-        ExecOut::Inserted { rows: 3 }
+        ExecOut::Inserted {
+            rows: 3,
+            // Autoassigned rowids 1..=3; the last is 3 (SQLite
+            // last_insert_rowid semantics, B13).
+            last_rowid: 3
+        }
     );
 
     let rs = query(&mut e, "SELECT * FROM people");

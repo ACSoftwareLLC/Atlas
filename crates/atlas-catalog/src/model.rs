@@ -41,31 +41,59 @@ impl Catalog {
     pub fn create_database(&mut self, name: impl Into<String>) -> Result<()> {
         let name = name.into();
         validate_name(&name)?;
-        if self.databases.contains_key(&name) {
-            return Err(Error::DuplicateDatabase(name));
+        // Case-insensitive duplicate detection per SQLite (milestone 3.4).
+        if let Some(existing) = self
+            .databases
+            .keys()
+            .find(|k| k.eq_ignore_ascii_case(&name))
+        {
+            return Err(Error::DuplicateDatabase(existing.clone()));
         }
         self.databases.insert(name.clone(), Database::new(name));
         Ok(())
     }
 
     /// Drops a database and all tables within it.
+    ///
+    /// Case-insensitive lookup per milestone 3.4.
     pub fn drop_database(&mut self, name: &str) -> Result<Database> {
+        let folded = name.to_ascii_lowercase();
+        let key = self
+            .databases
+            .keys()
+            .find(|k| k.to_ascii_lowercase() == folded)
+            .cloned()
+            .ok_or_else(|| Error::DatabaseNotFound(name.to_owned()))?;
         self.databases
-            .remove(name)
+            .remove(&key)
             .ok_or_else(|| Error::DatabaseNotFound(name.to_owned()))
     }
 
     /// Returns a reference to a database.
+    ///
+    /// Case-insensitive lookup per milestone 3.4.
     pub fn database(&self, name: &str) -> Result<&Database> {
+        let folded = name.to_ascii_lowercase();
         self.databases
-            .get(name)
+            .iter()
+            .find(|(k, _)| k.to_ascii_lowercase() == folded)
+            .map(|(_, v)| v)
             .ok_or_else(|| Error::DatabaseNotFound(name.to_owned()))
     }
 
     /// Returns a mutable reference to a database.
+    ///
+    /// Case-insensitive lookup per milestone 3.4.
     pub fn database_mut(&mut self, name: &str) -> Result<&mut Database> {
+        let folded = name.to_ascii_lowercase();
+        let key = self
+            .databases
+            .keys()
+            .find(|k| k.to_ascii_lowercase() == folded)
+            .cloned()
+            .ok_or_else(|| Error::DatabaseNotFound(name.to_owned()))?;
         self.databases
-            .get_mut(name)
+            .get_mut(&key)
             .ok_or_else(|| Error::DatabaseNotFound(name.to_owned()))
     }
 
@@ -110,17 +138,31 @@ impl Database {
     }
 
     /// Returns a reference to a table.
+    ///
+    /// Identifier matching is ASCII case-insensitive, matching SQLite
+    /// (milestone 3.4): a hit on any case-variant spelling returns the
+    /// table stored under its declared spelling.
     pub fn table(&self, name: &str) -> Result<&TableDef> {
+        let folded = name.to_ascii_lowercase();
         self.tables
-            .get(name)
+            .iter()
+            .find(|(k, _)| k.to_ascii_lowercase() == folded)
+            .map(|(_, v)| v)
             .ok_or_else(|| Error::TableNotFound(name.to_owned()))
     }
 
     /// Creates a table in this database.
+    ///
+    /// Duplicate detection is ASCII case-insensitive per SQLite
+    /// (milestone 3.4): `case_t` collides with an existing `CASE_T`.
     pub fn create_table(&mut self, table: TableDef) -> Result<()> {
         validate_name(&table.name)?;
-        if self.tables.contains_key(&table.name) {
-            return Err(Error::DuplicateTable(table.name));
+        if let Some(existing) = self
+            .tables
+            .keys()
+            .find(|k| k.eq_ignore_ascii_case(&table.name))
+        {
+            return Err(Error::DuplicateTable(existing.clone()));
         }
         table.validate()?;
         self.tables.insert(table.name.clone(), table);
@@ -128,9 +170,19 @@ impl Database {
     }
 
     /// Drops a table from this database.
+    ///
+    /// Case-insensitive lookup per milestone 3.4; removes and returns
+    /// the entry stored under its declared spelling.
     pub fn drop_table(&mut self, table: &str) -> Result<TableDef> {
+        let folded = table.to_ascii_lowercase();
+        let key = self
+            .tables
+            .keys()
+            .find(|k| k.to_ascii_lowercase() == folded)
+            .cloned()
+            .ok_or_else(|| Error::TableNotFound(table.to_owned()))?;
         self.tables
-            .remove(table)
+            .remove(&key)
             .ok_or_else(|| Error::TableNotFound(table.to_owned()))
     }
 }
@@ -195,6 +247,9 @@ pub struct ColumnDef {
     /// Whether this column is an alias of the table's rowid (SQLite's
     /// `INTEGER PRIMARY KEY`).
     pub rowid_alias: bool,
+    /// Canonical SQL text of the column's `DEFAULT` expression, when
+    /// declared (mirrors the engine schema; milestone 3.11 preview, B13).
+    pub default_sql: Option<String>,
 }
 
 impl ColumnDef {
@@ -233,6 +288,7 @@ mod tests {
                     not_null: true,
                     primary_key: true,
                     rowid_alias: true,
+                    default_sql: None,
                 },
                 ColumnDef {
                     name: "name".to_string(),
@@ -240,6 +296,7 @@ mod tests {
                     not_null: false,
                     primary_key: false,
                     rowid_alias: false,
+                    default_sql: None,
                 },
             ],
             created_at: 123,

@@ -64,6 +64,7 @@ fn golden_stub_echo_result_set() {
         columns: vec![col("result", Some("TEXT"))],
         rows: vec![vec![Value::Text("select 'hello'".to_string())]],
         rows_affected: 0,
+        last_insert_rowid: 0,
     };
     // Width = max(6, 14) = 14.
     assert_eq!(

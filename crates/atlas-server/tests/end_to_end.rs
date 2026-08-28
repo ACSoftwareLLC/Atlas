@@ -112,6 +112,7 @@ impl RawClient {
                         columns,
                         rows,
                         rows_affected: done.rows_affected,
+                        last_insert_rowid: 0,
                     });
                 }
                 Some(message::MessageType::ErrorResponse) => {

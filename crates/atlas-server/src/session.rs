@@ -107,6 +107,7 @@ impl EchoExecutor {
             }],
             rows: vec![vec![Value::Text(sql.to_string())]],
             rows_affected: 0,
+            last_insert_rowid: 0,
         }
     }
 }
@@ -127,9 +128,8 @@ fn probe_request_id(body: &[u8]) -> u64 {
 /// result's [`message::ResultSet::rows_affected`].
 ///
 /// All frames echo `request_id`. Small results normally fit one chunk;
-/// splitting exists for real query output. NOTE(last_insert_rowid): M2 does
-/// not track SQLite's last-insert-rowid across the engine trait; the field
-/// stays 0 until a later milestone exposes it.
+/// splitting exists for real query output. `last_insert_rowid` flows from
+/// the engine per B13 (INSERT statements; 0 otherwise).
 ///
 /// Fails with [`Error::WireEncode`] when a result cannot be streamed within
 /// the configured budget (an oversized single row); callers answer the
@@ -454,6 +454,7 @@ mod tests {
                 .map(|i| vec![Value::Text(format!("row-{i}-{}", "x".repeat(64)))])
                 .collect(),
             rows_affected: 0,
+            last_insert_rowid: 0,
         };
         let frames = build_result_frames(&set, 9, 1024).unwrap();
 
@@ -490,6 +491,7 @@ mod tests {
             columns: vec![],
             rows: vec![],
             rows_affected: 0,
+            last_insert_rowid: 0,
         };
         let frames = build_result_frames(&set, 1, 1024).unwrap();
         let types: Vec<_> = frames.iter().map(|(t, _)| *t).collect();
@@ -510,6 +512,7 @@ mod tests {
             columns: vec![],
             rows: vec![],
             rows_affected: 7,
+            last_insert_rowid: 0,
         };
         let frames = build_result_frames(&set, 3, 1024).unwrap();
         let done = frames.last().unwrap();
@@ -543,6 +546,7 @@ mod tests {
                 }],
                 rows: vec![vec![Value::Text("x".repeat(4096))]],
                 rows_affected: 0,
+                last_insert_rowid: 0,
             })
         });
 

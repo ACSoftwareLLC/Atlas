@@ -39,10 +39,14 @@ pub enum ExecOut {
     Created,
     /// An `INSERT` committed; carries the inserted row count as reported by
     /// the engine (durable before this returns, per the storage half of
-    /// milestone step 2.14).
+    /// milestone step 2.14) plus SQLite's `last_insert_rowid()` for the
+    /// final inserted row (milestone 3.11 preview, B13).
     Inserted {
         /// Number of rows the engine committed.
         rows: usize,
+        /// Rowid of the last row this INSERT assigned (explicit or
+        /// autoassigned); 0 when the backend tracks none.
+        last_rowid: i64,
     },
     /// A `SELECT` drained into a materialized result.
     Rows(ResultSet),
@@ -119,8 +123,10 @@ pub fn table_schema(defs: &[ColumnDef]) -> TableSchema {
 
 /// Maps a parsed column definition onto the engine schema column; affinity
 /// derives from the declared type via SQLite's table (empty declaration →
-/// BLOB affinity). NOTE(defaults): `DEFAULT` expressions are parsed but not
-/// retained by the engine schema in M2, so omitted columns insert NULL.
+/// BLOB affinity). `DEFAULT` expressions are carried as canonical SQL text
+/// (milestone 3.11 preview, B13): the embedded engine re-emits them into
+/// its DDL, so SQLite itself fills omitted columns on INSERT — no
+/// executor-side fill, matching the "the engine is the oracle" posture.
 fn engine_column(def: &ColumnDef) -> Column {
     let decl_type = def.decltype.clone().unwrap_or_default();
     let affinity = Affinity::from_decltype(&decl_type);
@@ -130,7 +136,18 @@ fn engine_column(def: &ColumnDef) -> Column {
         affinity,
         not_null: def.not_null,
         primary_key: def.primary_key,
+        default_sql: def.default.as_ref().map(crate::ast::expr_sql),
     }
+}
+
+/// Evaluates persisted `DEFAULT` SQL text to a constant value (milestone
+/// 3.11 preview, B13). Returns `None` for unparseable or non-constant
+/// text — the caller leaves the column NULL in that case (matching
+/// SQLite's tolerance of literal-only defaults in this subset).
+fn eval_default_text(default_sql: &str) -> Option<Value> {
+    let expr = crate::parser::parse_expr(default_sql).ok()?;
+    let compiled = CompiledExpr::compile(&expr, &InputSchema::EMPTY).ok()?;
+    compiled.eval_const().ok()
 }
 
 fn insert(
@@ -182,6 +199,7 @@ fn insert(
             )));
         }
         let mut values = vec![Value::Null; schema.len()];
+        let mut supplied = vec![false; schema.len()];
         for (expr, &position) in row.iter().zip(&target) {
             // INSERT VALUES see no input row: only literals and constant
             // sub-expressions compile here (column refs are rejected at
@@ -194,6 +212,21 @@ fn insert(
             // the contract explicit at the trait boundary for any
             // backend.
             values[position] = schema[position].affinity.apply(value);
+            supplied[position] = true;
+        }
+        // Omitted columns take their DEFAULT when declared (milestone
+        // 3.11 preview, B13): the default's SQL text is evaluated as a
+        // constant expression — the same "evaluate at insert" rule
+        // SQLite applies — with affinity coercion matching. Explicitly
+        // supplied values (including explicit NULLs) are never touched;
+        // SQLite distinguishes omitted from NULL.
+        for (position, col) in schema.iter().enumerate() {
+            if !supplied[position]
+                && let Some(default_sql) = &col.default_sql
+                && let Some(v) = eval_default_text(default_sql)
+            {
+                values[position] = col.affinity.apply(v);
+            }
         }
         input_rows.push(InputRow {
             rowid: None,
@@ -202,7 +235,11 @@ fn insert(
     }
 
     let count = engine.insert_batch(database, table, &input_rows)?;
-    Ok(ExecOut::Inserted { rows: count })
+    let last_rowid = engine.last_insert_rowid(database, table).unwrap_or(0);
+    Ok(ExecOut::Inserted {
+        rows: count,
+        last_rowid,
+    })
 }
 
 fn select(
@@ -279,6 +316,7 @@ fn select(
                         affinity: Affinity::Blob,
                         not_null: false,
                         primary_key: false,
+                        default_sql: None,
                     });
                 }
             }

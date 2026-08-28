@@ -253,6 +253,7 @@ mod tests {
             affinity: Affinity::Blob,
             not_null: false,
             primary_key: false,
+            default_sql: None,
         }
     }
 

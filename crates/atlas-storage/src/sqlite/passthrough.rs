@@ -132,6 +132,7 @@ impl SqlitePassthrough {
                     // best-effort schema only.
                     not_null: false,
                     primary_key: false,
+                    default_sql: None,
                 }
             })
             .collect();
@@ -204,6 +205,7 @@ mod tests {
             affinity: Affinity::from_decltype(decl),
             not_null: false,
             primary_key: false,
+            default_sql: None,
         }
     }
 

@@ -53,6 +53,7 @@ fn col(name: &str, decl: &str) -> Column {
         affinity: Affinity::from_decltype(decl),
         not_null: false,
         primary_key: false,
+        default_sql: None,
     }
 }
 

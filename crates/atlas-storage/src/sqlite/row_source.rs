@@ -370,6 +370,7 @@ mod tests {
                 affinity: crate::value::Affinity::Integer,
                 not_null: false,
                 primary_key: false,
+                default_sql: None,
             }],
             None,
             Vec::new(),

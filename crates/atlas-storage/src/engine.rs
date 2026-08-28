@@ -47,6 +47,12 @@ pub struct Column {
     /// NOTE(rowid): a single-column `INTEGER PRIMARY KEY` becomes a rowid
     /// alias in SQLite; see [`Engine::create_table`].
     pub primary_key: bool,
+    /// Canonical SQL text of the column's `DEFAULT` expression, when
+    /// declared (milestone 3.11 preview, B13). The embedded engine emits
+    /// it verbatim into its DDL, so SQLite itself applies the default on
+    /// INSERT — no executor-side fill logic needed. Constant expressions
+    /// only; the parser rejects non-constant defaults.
+    pub default_sql: Option<String>,
 }
 
 /// A table schema: ordered column definitions.
@@ -142,6 +148,15 @@ pub trait Engine: Send {
     /// `synchronous=FULL`, per ADR-0003), so callers may ACK statements
     /// after this method returns.
     fn insert_batch(&mut self, database: &str, table: &str, rows: &[InputRow]) -> Result<usize>;
+
+    /// SQLite `last_insert_rowid()` semantics (milestone 3.11 preview,
+    /// B13): the rowid of the most recent successful `insert_batch` on
+    /// this engine, per database/table connection; 0 when no insert has
+    /// run. Backends without rowid semantics return the default 0.
+    fn last_insert_rowid(&mut self, database: &str, table: &str) -> Result<i64> {
+        let _ = (database, table);
+        Ok(0)
+    }
 
     /// Open a predicate-filtered scan over `table`, returning rows through
     /// the ADR-0010 [`RowSource`] API. The predicate is expressed in the

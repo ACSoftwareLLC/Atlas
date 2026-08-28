@@ -124,6 +124,8 @@ mod tests {
                     not_null: false,
                     primary_key: false,
                     rowid_alias: false,
+
+                    default_sql: None,
                 })
                 .collect(),
         }

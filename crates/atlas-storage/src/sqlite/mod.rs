@@ -137,12 +137,20 @@ fn read_schema(conn: &Connection, table_quoted: &str) -> Result<TableSchema> {
             .get::<_, i64>(5)
             .map_err(|e| Error::Corrupt(format!("table_info pk: {e}")))?
             > 0;
+        // dflt_value (index 4): the default's normalized SQL text, or
+        // NULL when the column has none. Re-emitted verbatim in DDL.
+        let dflt_sql: Option<String> = row
+            .get(4)
+            .map_err(|e| Error::Corrupt(format!("table_info dflt_value: {e}")))?;
         columns.push(Column {
             affinity: Affinity::from_decltype(&decl_type),
             name,
             decl_type,
             not_null,
             primary_key: pk,
+            // table_info's `dflt_value` column carries the default's SQL
+            // text (or NULL); echo it so schema reads round-trip.
+            default_sql: dflt_sql,
         });
     }
     Ok(TableSchema { columns })
@@ -275,6 +283,52 @@ impl SqliteEngine {
         self.data_dir.join(database).join(table)
     }
 
+    /// Resolves a database name to its canonical (declared) spelling:
+    /// the registered key or on-disk directory whose name matches
+    /// case-insensitively, mirroring SQLite's ASCII-folding identifier
+    /// comparison (milestone 3.4). Returns the input unchanged when no
+    /// variant exists (callers surface their not-found errors).
+    fn resolve_db_name(&self, database: &str) -> String {
+        if let Some(hit) = self
+            .databases
+            .keys()
+            .find(|k| k.eq_ignore_ascii_case(database))
+        {
+            return hit.clone();
+        }
+        if let Ok(entries) = fs::read_dir(&self.data_dir) {
+            for entry in entries.flatten() {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if name.eq_ignore_ascii_case(database) {
+                    return name;
+                }
+            }
+        }
+        database.to_owned()
+    }
+
+    /// Resolves a table name within a database to its canonical spelling
+    /// from the registry or the table directory on disk (milestone 3.4).
+    fn resolve_table_name(&self, database: &str, table: &str) -> String {
+        if let Some(hit) = self
+            .databases
+            .get(database)
+            .and_then(|state| state.tables.keys().find(|k| k.eq_ignore_ascii_case(table)))
+        {
+            return hit.clone();
+        }
+        let db_dir = self.data_dir.join(database);
+        if let Ok(entries) = fs::read_dir(&db_dir) {
+            for entry in entries.flatten() {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if validate_logical_name(&name).is_ok() && name.eq_ignore_ascii_case(table) {
+                    return name;
+                }
+            }
+        }
+        table.to_owned()
+    }
+
     fn partition_path(&self, database: &str, table: &str) -> PathBuf {
         self.table_dir(database, table).join(PARTITION_FILE)
     }
@@ -324,6 +378,11 @@ impl SqliteEngine {
     fn table_schema(&mut self, database: &str, table: &str) -> Result<(String, Vec<Column>)> {
         validate_logical_name(database)?;
         validate_logical_name(table)?;
+        // Canonical spelling first (milestone 3.4): a case-variant request
+        // resolves to the registered/on-disk name so registry and paths
+        // agree regardless of the caller's casing.
+        let database = &self.resolve_db_name(database);
+        let table = &self.resolve_table_name(database, table);
         let path = self.partition_path(database, table);
         let state = self.database_state(database, false)?;
         if !state.tables.contains_key(table) {
@@ -349,6 +408,8 @@ impl SqliteEngine {
 
     /// Ensures the table's writer connection is open, returning it.
     fn writer_conn(&mut self, database: &str, table: &str) -> Result<&mut Connection> {
+        let database = &self.resolve_db_name(database);
+        let table = &self.resolve_table_name(database, table);
         let path = self.partition_path(database, table);
         let state = self.database_state(database, false)?;
         let entry = state
@@ -389,7 +450,11 @@ impl Engine for SqliteEngine {
     fn create_table(&mut self, database: &str, table: &str, schema: &TableSchema) -> Result<()> {
         validate_logical_name(table)?;
         validate_schema(schema)?;
-        // Paths resolved before `database_state` takes its borrow.
+        // Canonical spelling first (milestone 3.4): duplicate detection is
+        // case-insensitive against registry AND disk.
+        let database = &self.resolve_db_name(database);
+        let table_owned = self.resolve_table_name(database, table);
+        let table = &table_owned;
         let path = self.partition_path(database, table);
         let table_dir = self.table_dir(database, table);
         let already_on_disk = path.is_file();
@@ -419,6 +484,13 @@ impl Engine for SqliteEngine {
                 if c.primary_key {
                     def.push_str(" PRIMARY KEY");
                 }
+                // DEFAULT applies engine-side (SQLite itself fills it on
+                // INSERT; milestone 3.11 preview) — the text is canonical
+                // SQL produced by the parser, already SQLite-dialect.
+                if let Some(default_sql) = &c.default_sql {
+                    def.push_str(" DEFAULT ");
+                    def.push_str(default_sql);
+                }
                 def
             })
             .collect::<Vec<_>>()
@@ -443,6 +515,8 @@ impl Engine for SqliteEngine {
 
     fn drop_table(&mut self, database: &str, table: &str) -> Result<()> {
         validate_logical_name(table)?;
+        let database = &self.resolve_db_name(database);
+        let table = &self.resolve_table_name(database, table);
         let dir = self.table_dir(database, table);
         let state = self.database_state(database, false)?;
         let present = state.tables.contains_key(table) || dir.join(PARTITION_FILE).is_file();
@@ -529,6 +603,10 @@ impl Engine for SqliteEngine {
         predicate: Option<&Predicate>,
     ) -> Result<Box<dyn RowSource>> {
         validate_logical_name(table)?;
+        // Canonical spelling first (milestone 3.4): paths and registry
+        // keys must agree before any resolution downstream.
+        let database = &self.resolve_db_name(database);
+        let table = &self.resolve_table_name(database, table);
         let (table_quoted, columns) = self.table_schema(database, table)?;
         let mut pred_params = Vec::new();
         let pred_sql = match predicate {
@@ -548,6 +626,9 @@ impl Engine for SqliteEngine {
 
     fn snapshot(&mut self, database: &str, table: &str) -> Result<Snapshot> {
         validate_logical_name(table)?;
+        // Canonical spelling first (milestone 3.4).
+        let database = &self.resolve_db_name(database);
+        let table = &self.resolve_table_name(database, table);
         let (table_quoted, columns) = self.table_schema(database, table)?;
         let path = self.partition_path(database, table);
         let conn = open_partition(&path, false)?;
@@ -555,7 +636,20 @@ impl Engine for SqliteEngine {
         Ok(Snapshot::new(Box::new(source)))
     }
 
+    fn last_insert_rowid(&mut self, database: &str, table: &str) -> Result<i64> {
+        // Canonical spelling first (milestone 3.4), then read from the
+        // cached writer connection — the connection that performed the
+        // insert — which is exactly SQLite's per-connection semantics.
+        let database = &self.resolve_db_name(database);
+        let table = &self.resolve_table_name(database, table);
+        let conn = self.writer_conn(database, table)?;
+        conn.query_row("SELECT last_insert_rowid()", [], |r| r.get(0))
+            .map_err(|e| Error::QueryFailed(format!("last_insert_rowid: {e}")))
+    }
+
     fn query_sql(&mut self, database: &str, sql: &str) -> Result<QueryResult> {
+        // Canonical spelling first (milestone 3.4).
+        let database = &self.resolve_db_name(database);
         // Resolved before `database_state` takes its borrow; the name set
         // merges registry + disk, so later discovery cannot add to it.
         let data_dir = self.data_dir.clone();
@@ -631,6 +725,7 @@ mod tests {
                     affinity: Affinity::from_decltype(t),
                     not_null: false,
                     primary_key: false,
+                    default_sql: None,
                 })
                 .collect(),
         }
@@ -1036,6 +1131,7 @@ mod tests {
                         affinity: Affinity::Integer,
                         not_null: true,
                         primary_key: false,
+                        default_sql: None,
                     }],
                 },
             )
