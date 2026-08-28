@@ -40,6 +40,76 @@ cargo clippy --all-targets -- -D warnings
 cargo deny check
 ```
 
+## Running Atlas
+
+The fastest walkthrough is scripted:
+
+```sh
+just demo        # builds, starts a node on an ephemeral port, runs a
+                 # CREATE -> INSERT -> SELECT script through the CLI, cleans up
+```
+
+Manual, two terminals:
+
+```sh
+# Terminal 1 — start a node. Defaults: 127.0.0.1, ephemeral port
+# (the log line prints the real addr), data in ./atlas-data.
+cargo run -p atlas-server
+
+# Terminal 2 — connect the SQL shell to the logged port.
+cargo run -p atlas-cli --bin atlas -- --port 46499
+```
+
+The shell is a SQL REPL: statements accumulate until a line ends with
+`;` (a bare Enter on an empty line discards pending input).
+Dot-commands: `.tables` lists tables, `.quit` / `.exit` leave.
+
+```sql
+CREATE TABLE people (id INTEGER PRIMARY KEY, name TEXT NOT NULL, score REAL);
+INSERT INTO people (name, score) VALUES ('ann', 2.5), ('bob', 1.0);
+SELECT id, name FROM people WHERE score > 1.2;
+.tables
+```
+
+Piping a file (or any non-TTY stdin) switches the CLI to batch mode —
+one statement per `;`, non-zero exit on the first error:
+
+```sh
+cargo run -p atlas-cli --bin atlas -- --port 46499 < script.sql
+```
+
+### Configuration
+
+`atlas-server` config layers **defaults ← `atlas.toml` (or `--config
+<path>`) ← `ATLAS_*` environment** and validates everything at startup
+(fail fast, never at first use):
+
+| key              | env                 | default            |
+|------------------|---------------------|--------------------|
+| `bind_addr`      | `ATLAS_BIND_ADDR`   | `127.0.0.1`        |
+| `bind_port`      | `ATLAS_BIND_PORT`   | `0` (ephemeral)    |
+| `data_dir`       | `ATLAS_DATA_DIR`    | `./atlas-data`     |
+| `node_id`        | `ATLAS_NODE_ID`     | `node-1`           |
+
+The loopback default is deliberate ([ADR-0008 §5](docs/adr/)). Auth and
+TLS are deferred; keep nodes off public interfaces until they land.
+
+### What executes today (v0.1 subset)
+
+- `CREATE TABLE` (column constraints: `NOT NULL`, `PRIMARY KEY`,
+  `DEFAULT <constant>`), `INSERT` (positional or column-listed,
+  multi-row), `SELECT <items> FROM t [WHERE …]` — over the `ATLP` wire
+  protocol, durable per-statement (synchronous `FULL` commits; ACK only
+  after durable), and crash-safe across `kill -9` (WAL + startup
+  reconciliation).
+- Conformance is measured continuously: `just slt` runs the curated
+  [sqllogictest corpus](crates/atlas-sql/tests/sqllogictest/) against
+  both bare SQLite (the oracle; must stay 100%) and Atlas, with a
+  fail-on-regression ratchet. Current Atlas rate and known divergences:
+  [docs/conformance.md](docs/conformance.md).
+- Joins, aggregates, transactions, and objects/files-as-tables are
+  milestone-3+ work ([TODO.md](TODO.md)).
+
 ## Layout
 
 ```
