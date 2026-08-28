@@ -112,6 +112,7 @@ Still open (pre-implementation, each with a deadline):
 - [ ] CLI handles object upload/download including compress/decompress (see §5)
 - [ ] Optional: compress large result sets over the protocol too
 - [ ] Server admin endpoints: `/health` (k8s probes), `/metrics` (Prometheus), `/status` (cluster state)
+- [ ] Later: minimal embedded web console (read-only tables/schema/status page, off until auth) — full query-workbench UI (schema browser, editor, auth, export) post-v1
 - [ ] Defer auth/TLS to post-v1; keep hook points so adding them doesn't break the protocol
 - [ ] Later: users/roles/password auth, TLS, GRANT/REVOKE on schemas, tables, buckets
 
@@ -119,6 +120,7 @@ Still open (pre-implementation, each with a deadline):
 
 - [ ] Backup/restore: consistent snapshots of tables + objects + catalog
 - [ ] Metrics: qps, latency histograms, WAL lag, compaction backlog, disk usage per node
+- [ ] Benchmarks: sysbench-style OLTP, TPC-H subset, file-scan throughput; startup-time-vs-table-count, wire throughput, crash-recovery time, concurrent-session scaling; criterion micro-benches (insert/scan/parse) for executor & optimizer work; baselines + CI trend tracking
 - [ ] Structured audit/error logs; slow-query log
 - [ ] Container image: minimal/distroless, non-root, data dir on a volume
 - [ ] K8s deployment: StatefulSet + headless service for peer discovery, PVC per pod, readiness/liveness probes on `/health`

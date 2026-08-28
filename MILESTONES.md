@@ -382,13 +382,27 @@ intervention.
       alert rules
 - [ ] **8.4** `/status` cluster view: nodes, partition map, leaders,
       rebalance progress
+- [ ] **8.4b** Minimal embedded web console: single static page served by
+      `atlas-server` — read-only views of tables/schemas (catalog), recent
+      queries, node & partition status (feeds off 8.3/8.4 endpoints);
+      off-by-default behind `--enable-console` until auth lands (8.11).
+      Full query-workbench UI (schema browser, editor, auth, export) is
+      post-v1 TODO §7 work, not this step
 - [ ] **8.5** Slow-query log + structured audit logs; sampling/retention knobs
 - [ ] **8.6** Runbooks: bootstrap, add node, remove node, replace a disk /
       recover from disk loss, upgrade procedure
 - [ ] **8.7** k8s hardening: PodDisruptionBudget, resource requests/limits,
       topology-aware placement, safe rolling-upgrade strategy
 - [ ] **8.8** Benchmarks: sysbench-style OLTP, TPC-H subset (enabled query by
-      query), file-scan throughput; baselines + CI trend tracking
+      query), file-scan throughput; baselines + CI trend tracking. Plus
+      single-node ops benchmarks: startup time vs table count (cold cache,
+      100/1k/10k tables — pairs with the `loaded N tables in T ms` line),
+      ATLP wire throughput (rows/sec vs frame/chunk caps), crash-recovery
+      time-to-listening vs data-dir size / WAL depth, concurrent-session
+      scaling (N sessions over the single writer lock, pre-distribution
+      baseline); and a criterion micro-bench suite (insert-batch, scan+
+      predicate, parse) giving executor/optimizer work (3.15–3.16, 8.9)
+      before/after numbers
 - [ ] **8.9** Performance passes: profile-driven work on executor, scan, and
       exchange hot paths; compaction tuning (path A only)
 - [ ] **8.10** Docs: user guide (dialect deltas vs. SQLite), admin guide,
