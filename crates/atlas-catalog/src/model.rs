@@ -249,6 +249,10 @@ pub struct ColumnDef {
     pub rowid_alias: bool,
     /// Canonical SQL text of the column's `DEFAULT` expression, when
     /// declared (mirrors the engine schema; milestone 3.11 preview, B13).
+    /// `#[serde(default)]` keeps catalogs persisted by pre-B13 builds
+    /// (which lack the key) loadable — reconciliation adopts engine truth
+    /// after load per ADR-0009.
+    #[serde(default)]
     pub default_sql: Option<String>,
 }
 

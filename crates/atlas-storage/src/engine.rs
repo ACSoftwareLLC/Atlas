@@ -48,10 +48,12 @@ pub struct Column {
     /// alias in SQLite; see [`Engine::create_table`].
     pub primary_key: bool,
     /// Canonical SQL text of the column's `DEFAULT` expression, when
-    /// declared (milestone 3.11 preview, B13). The embedded engine emits
-    /// it verbatim into its DDL, so SQLite itself applies the default on
-    /// INSERT — no executor-side fill logic needed. Constant expressions
-    /// only; the parser rejects non-constant defaults.
+    /// declared (milestone 3.11 preview, B13). The engine re-emits this
+    /// text into the partition DDL so it survives restarts and
+    /// `table_info` round-trips; the SQL layer evaluates it for OMITTED
+    /// columns at INSERT time (explicit values, including explicit NULLs,
+    /// are never touched). Constant expressions only — the SQL layer
+    /// rejects non-constant defaults at `table_schema` time.
     pub default_sql: Option<String>,
 }
 

@@ -171,6 +171,28 @@ mod tests {
     }
 
     #[test]
+    fn legacy_catalog_without_default_sql_loads() {
+        // Pre-B13 catalogs lack ColumnDef.default_sql entirely; the
+        // #[serde(default)] on that field must keep them loadable so
+        // startup reconciliation (ADR-0009) can adopt engine truth
+        // instead of failing at persist::load (review B13-I1).
+        let dir = tempfile::tempdir().unwrap();
+        let c1 = build_catalog();
+        store(dir.path(), &c1).unwrap();
+        let path = dir.path().join(CATALOG_FILE);
+        let text = fs::read_to_string(&path).unwrap();
+        // Strip every serialized default_sql entry; with all defaults
+        // unset it is the LAST key on each column object, so the
+        // serialized form is `"rowid_alias": X,\n"default_sql": null` —
+        // remove the pair including the preceding comma.
+        let legacy = text.replace(",\n              \"default_sql\": null", "");
+        assert_ne!(&legacy, &text, "expected serialized defaults to strip");
+        fs::write(&path, legacy).unwrap();
+        let c2 = load(dir.path()).unwrap();
+        assert_eq!(c1, c2);
+    }
+
+    #[test]
     fn failed_write_leaves_previous_catalog_intact() {
         let dir = tempfile::tempdir().unwrap();
         let c1 = build_catalog();

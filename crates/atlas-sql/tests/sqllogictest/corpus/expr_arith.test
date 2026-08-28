@@ -151,7 +151,12 @@ SELECT 'a' || 1 FROM w WHERE s IS NULL
 ----
 a1
 
+# BLOB || BLOB renders as text with the concatenated bytes; the
+# Atlas-vs-Oracle storage-class divergence for non-UTF-8 bytes is
+# recorded in docs/conformance.md (C1-owned Value rework). The single
+# non-NULL row of `w` is selected with a plain equality predicate so
+# the record stays executable in Atlas mode (review B13-M4).
 query T
-SELECT x'41' || x'42' FROM w WHERE s IS NULL
+SELECT x'41' || x'42' FROM w WHERE s = 'b'
 ----
 AB
