@@ -108,6 +108,7 @@ Still open (pre-implementation, each with a deadline):
 
 - [ ] Server listener for the chosen protocol, versioned from day one
 - [ ] `atlas` CLI (clap + reedline/rustyline): connect, run SQL, stream results; command history, SQLite-style dot-commands (`.tables`, `.schema`, `.open`)
+- [ ] CLI tab completion: SQL keywords, table/column names (from the live schema), and dot-commands
 - [ ] CLI handles object upload/download including compress/decompress (see §5)
 - [ ] Optional: compress large result sets over the protocol too
 - [ ] Server admin endpoints: `/health` (k8s probes), `/metrics` (Prometheus), `/status` (cluster state)

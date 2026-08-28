@@ -186,6 +186,10 @@ Full SQLite dialect on one node, conformance-tested.
       `/metrics`, CLI via port-forward, `make kind-up`
 - [ ] **3.24** Regression gate: milestone-2 and milestone-3 suites pass
       through server + CLI (not just in-process)
+- [ ] **3.25** CLI tab completion: SQL keywords and dot-commands, plus
+      table/column names completed from the live schema (via 3.21's
+      typed-column result metadata); reedline `Historian`-backed history
+      already ships, this adds the completion backend
 
 **Exit criteria:** sqllogictest pass-rate target met (set the number when the
 corpus is chosen); single-node Atlas serving the full local dialect on kind.
