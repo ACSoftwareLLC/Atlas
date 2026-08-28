@@ -67,7 +67,7 @@ tested; from here the table is append-only.
 | `0x0007` | `InvalidSchema` | schema change rejected — malformed DDL, bad affinity |
 | `0x0008` | `Corrupt` | on-disk state corrupt/diverged (ADR-0007 checksum mismatch) |
 | `0x0009` | `Io` | catch-all wrapping the underlying I/O failure |
-| `0x000A` | `InvalidName` | logical name rejected — charset violation, path traversal, rowid-alias shadow (B3) |
+| `0x000A` | `InvalidName` | logical name rejected — path-shaped/control/oversized name, rowid-alias shadow (B3; policy widened to printable-UTF-8 + percent-encoding in B13.5) |
 | `0x000B` | `TableNotFound` | named table has no partition in this engine (B3) |
 | `0x000C` | `DuplicateTable` | typed CREATE TABLE named an existing table (B3) |
 | `0x000D` | `DatabaseNotFound` | database directory absent under the engine data dir (B3) |

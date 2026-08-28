@@ -31,19 +31,32 @@ milestone B17 work. When routing splits, the ratchet gains a second Atlas
 bucket (`atlas-passthrough` vs `atlas-executed`) and this table gains a
 row per path.
 
-Current recorded baseline (B13, 155 checkable records across 6 corpus
-files): **oracle 155/155 (100%), atlas 118/155 (76%)**.
+Current recorded baseline (B13.5, 155 checkable records across 6 corpus
+files): **oracle 155/155 (100%), atlas 122/155 (79%)**.
 
 ## Divergences
 
-Recorded in `baseline.json` under `atlas_failures` (37 records of 155).
+Recorded in `baseline.json` under `atlas_failures` (33 records of 155).
 Buckets, with the milestone step that owns each fix:
 
 | # failing | divergence | root cause | owner |
 | --- | --- | --- | --- |
 | 23 | `IS [NOT] NULL` rejected by the parser (`parse error: expected keyword FROM`) | B4 grammar predates 3.3; no postfix predicate operators exist yet | 3.3 (wave 2) |
-| 11 | `typeof()` rejected (`unsupported SQL construct: function call typeof()`) | no builtins shipped yet; the expression grammar has no function-call arm | 3.2 (wave 2) |
-| 3 | `CREATE TABLE "my table" (…)` fails (`invalid name: expected [A-Za-z0-9_-]`) | storage logical-name charset predates quoted identifiers; the storage layout maps logical names to directory names, so widening needs a path-encoding decision — **approved design (B13 ruling): percent-encode names into directory names** (`%XX` for bytes outside `[A-Za-z0-9_-]`, `'%'` encoded, ~200-byte per-component cap, discovery decodes) | storage follow-up batch (deferred from B13 by controller ruling) |
+| 10 | `typeof()` rejected (`unsupported SQL construct: function call typeof()`) | no builtins shipped yet; the expression grammar has no function-call arm | 3.2 (wave 2) |
+
+### Divergences fixed in B13.5 (removed from the baseline)
+
+- **Quoted identifiers as storage names** (the B13 ruling's Option A,
+  percent-encoding; was 3 corpus failures): logical database/table/column
+  names may be any printable non-empty UTF-8 without separators/controls;
+  directory components carry the percent-encoded form
+  (`<data_dir>/<db%20name>/<my%20table>/p000.sqlite`), registries stay
+  keyed by logical name, discovery decodes, and pure-ASCII names map to
+  themselves so pre-B13.5 data directories need zero migration. The
+  catalog projection shares the same validator (ADR-0009: a projection
+  must hold what the engine holds), and the corpus records
+  `CREATE TABLE "my table" ("select" TEXT, [order] INT, `group` TEXT)` now
+  pass both modes.
 
 ### Divergences fixed in B13 (removed from the baseline)
 

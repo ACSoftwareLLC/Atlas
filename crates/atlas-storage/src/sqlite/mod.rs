@@ -10,7 +10,14 @@
 //!
 //! Partitions are numbered `p000.sqlite`, `p001.sqlite`, …; M2 tables have
 //! exactly one partition (`p000.sqlite`) — partitioning arrives with
-//! placement (milestone 6.x). SQLite's file format *is* the on-disk format,
+//! placement (milestone 6.x). Directory components are **percent-encoded
+//! forms of the logical names** (batch B13.5, the B13 ruling's Option A):
+//! `<data_dir>/<encoded database>/<encoded table>/p000.sqlite`, where
+//! logical names may be any printable non-empty UTF-8 without separators
+//! and pure-ASCII-charset names encode to themselves (pre-B13.5 data
+//! directories need zero migration). The engine's registries stay keyed by
+//! LOGICAL name; only paths are encoded (`sqlite::ident`).
+//! SQLite's file format *is* the on-disk format,
 //! so reopening a data directory recovers schemas straight from the files
 //! (`PRAGMA table_info`); the engine stays authoritative for managed-table
 //! schema per [ADR-0009](../../../docs/adr/0009-catalog-truth-and-ddl-atomicity.md).
@@ -34,7 +41,7 @@
 //! Milestone: 2.1, 2.5; durability half of 2.14.
 
 pub(crate) mod convert;
-pub(crate) mod ident;
+pub mod ident;
 pub(crate) mod passthrough;
 pub(crate) mod row_source;
 
@@ -43,7 +50,9 @@ use crate::engine::{Column, Engine, InputRow, QueryResult, RowSource, Snapshot, 
 use crate::error::Error;
 use crate::predicate::Predicate;
 use crate::sqlite::convert::to_rusqlite;
-use crate::sqlite::ident::{is_rowid_alias, quote_ident, validate_logical_name};
+use crate::sqlite::ident::{
+    decode_name, encode_name, is_rowid_alias, quote_ident, validate_logical_name,
+};
 use crate::sqlite::passthrough::SqlitePassthrough;
 use crate::sqlite::row_source::{SqliteRowSource, SqliteSnapshotSource};
 use crate::value::Affinity;
@@ -279,12 +288,18 @@ impl SqliteEngine {
         })
     }
 
-    fn table_dir(&self, database: &str, table: &str) -> PathBuf {
-        self.data_dir.join(database).join(table)
+    /// The table directory under `data_dir`: logical names percent-encoded
+    /// into directory components (B13.5). Callers pass LOGICAL names; the
+    /// registry and all identifiers stay logical, only paths are encoded.
+    fn table_dir(&self, database: &str, table: &str) -> Result<PathBuf> {
+        Ok(self
+            .data_dir
+            .join(encode_name(database)?)
+            .join(encode_name(table)?))
     }
 
     /// Resolves a database name to its canonical (declared) spelling:
-    /// the registered key or on-disk directory whose name matches
+    /// the registered key or on-disk directory whose decoded name matches
     /// case-insensitively, mirroring SQLite's ASCII-folding identifier
     /// comparison (milestone 3.4). Returns the input unchanged when no
     /// variant exists (callers surface their not-found errors).
@@ -298,7 +313,9 @@ impl SqliteEngine {
         }
         if let Ok(entries) = fs::read_dir(&self.data_dir) {
             for entry in entries.flatten() {
-                let name = entry.file_name().to_string_lossy().into_owned();
+                let Some(name) = decode_name(&entry.file_name().to_string_lossy()) else {
+                    continue; // foreign / non-canonical directory
+                };
                 if name.eq_ignore_ascii_case(database) {
                     return name;
                 }
@@ -309,6 +326,7 @@ impl SqliteEngine {
 
     /// Resolves a table name within a database to its canonical spelling
     /// from the registry or the table directory on disk (milestone 3.4).
+    /// Disk names are decoded before comparison (B13.5).
     fn resolve_table_name(&self, database: &str, table: &str) -> String {
         if let Some(hit) = self
             .databases
@@ -317,20 +335,24 @@ impl SqliteEngine {
         {
             return hit.clone();
         }
-        let db_dir = self.data_dir.join(database);
-        if let Ok(entries) = fs::read_dir(&db_dir) {
-            for entry in entries.flatten() {
-                let name = entry.file_name().to_string_lossy().into_owned();
-                if validate_logical_name(&name).is_ok() && name.eq_ignore_ascii_case(table) {
-                    return name;
+        if let Ok(dir) = encode_name(database) {
+            let db_dir = self.data_dir.join(dir);
+            if let Ok(entries) = fs::read_dir(&db_dir) {
+                for entry in entries.flatten() {
+                    let Some(name) = decode_name(&entry.file_name().to_string_lossy()) else {
+                        continue;
+                    };
+                    if name.eq_ignore_ascii_case(table) {
+                        return name;
+                    }
                 }
             }
         }
         table.to_owned()
     }
 
-    fn partition_path(&self, database: &str, table: &str) -> PathBuf {
-        self.table_dir(database, table).join(PARTITION_FILE)
+    fn partition_path(&self, database: &str, table: &str) -> Result<PathBuf> {
+        Ok(self.table_dir(database, table)?.join(PARTITION_FILE))
     }
 
     /// Registers the logical database, discovering tables from the
@@ -342,7 +364,7 @@ impl SqliteEngine {
     /// this: it takes the engine's only live borrow while registering.
     fn database_state(&mut self, database: &str, create: bool) -> Result<&mut DatabaseState> {
         validate_logical_name(database)?;
-        let db_dir = self.data_dir.join(database);
+        let db_dir = self.data_dir.join(encode_name(database)?);
         if !db_dir.is_dir() {
             if !create {
                 return Err(Error::DatabaseNotFound(database.to_owned()));
@@ -350,14 +372,14 @@ impl SqliteEngine {
             fs::create_dir_all(&db_dir).map_err(Error::Io)?;
         }
         let state = self.databases.entry(database.to_owned()).or_default();
-        // Discover table directories containing a first partition. Names
-        // outside the storage charset are ignored (not ours / foreign).
+        // Discover table directories containing a first partition,
+        // decoding percent-encoded names back to logical form (B13.5).
+        // Names that do not decode are ignored (not ours / foreign).
         if let Ok(entries) = fs::read_dir(&db_dir) {
             for entry in entries.flatten() {
-                let name = entry.file_name().to_string_lossy().into_owned();
-                if validate_logical_name(&name).is_err() {
+                let Some(name) = decode_name(&entry.file_name().to_string_lossy()) else {
                     continue;
-                }
+                };
                 if entry.path().join(PARTITION_FILE).is_file() && !state.tables.contains_key(&name)
                 {
                     state.tables.insert(
@@ -383,7 +405,7 @@ impl SqliteEngine {
         // agree regardless of the caller's casing.
         let database = &self.resolve_db_name(database);
         let table = &self.resolve_table_name(database, table);
-        let path = self.partition_path(database, table);
+        let path = self.partition_path(database, table)?;
         let state = self.database_state(database, false)?;
         if !state.tables.contains_key(table) {
             return Err(Error::TableNotFound(format!("{database}.{table}")));
@@ -410,7 +432,7 @@ impl SqliteEngine {
     fn writer_conn(&mut self, database: &str, table: &str) -> Result<&mut Connection> {
         let database = &self.resolve_db_name(database);
         let table = &self.resolve_table_name(database, table);
-        let path = self.partition_path(database, table);
+        let path = self.partition_path(database, table)?;
         let state = self.database_state(database, false)?;
         let entry = state
             .tables
@@ -422,23 +444,26 @@ impl SqliteEngine {
         Ok(entry.conn.as_mut().expect("just populated"))
     }
 
-    /// The current table-name set for an existing database, merging the
-    /// registry with what is on disk (used when rebuilding passthrough
-    /// views). Names are validated; anything else is foreign and skipped.
+    /// The current table-name set (LOGICAL names) for an existing
+    /// database, merging the registry with what is on disk (used when
+    /// rebuilding passthrough views). Disk names decode or are skipped
+    /// as foreign.
     fn database_table_names(&self, database: &str) -> BTreeSet<String> {
-        let db_dir = self.data_dir.join(database);
         let mut names: BTreeSet<String> = self
             .databases
             .get(database)
             .map(|s| s.tables.keys().cloned().collect())
             .unwrap_or_default();
-        if let Ok(entries) = fs::read_dir(&db_dir) {
-            for entry in entries.flatten() {
-                let name = entry.file_name().to_string_lossy().into_owned();
-                if validate_logical_name(&name).is_ok()
-                    && entry.path().join(PARTITION_FILE).is_file()
-                {
-                    names.insert(name);
+        if let Ok(dir) = encode_name(database) {
+            let db_dir = self.data_dir.join(dir);
+            if let Ok(entries) = fs::read_dir(&db_dir) {
+                for entry in entries.flatten() {
+                    let Some(name) = decode_name(&entry.file_name().to_string_lossy()) else {
+                        continue;
+                    };
+                    if entry.path().join(PARTITION_FILE).is_file() {
+                        names.insert(name);
+                    }
                 }
             }
         }
@@ -455,8 +480,8 @@ impl Engine for SqliteEngine {
         let database = &self.resolve_db_name(database);
         let table_owned = self.resolve_table_name(database, table);
         let table = &table_owned;
-        let path = self.partition_path(database, table);
-        let table_dir = self.table_dir(database, table);
+        let path = self.partition_path(database, table)?;
+        let table_dir = self.table_dir(database, table)?;
         let already_on_disk = path.is_file();
         let state = self.database_state(database, true)?;
         if state.tables.contains_key(table) || already_on_disk {
@@ -517,7 +542,7 @@ impl Engine for SqliteEngine {
         validate_logical_name(table)?;
         let database = &self.resolve_db_name(database);
         let table = &self.resolve_table_name(database, table);
-        let dir = self.table_dir(database, table);
+        let dir = self.table_dir(database, table)?;
         let state = self.database_state(database, false)?;
         let present = state.tables.contains_key(table) || dir.join(PARTITION_FILE).is_file();
         if !present {
@@ -613,7 +638,7 @@ impl Engine for SqliteEngine {
             Some(p) => Some(render_predicate(p, &columns, &mut pred_params)?),
             None => None,
         };
-        let path = self.partition_path(database, table);
+        let path = self.partition_path(database, table)?;
         let conn = open_partition(&path, false)?;
         Ok(Box::new(SqliteRowSource::new(
             conn,
@@ -630,7 +655,7 @@ impl Engine for SqliteEngine {
         let database = &self.resolve_db_name(database);
         let table = &self.resolve_table_name(database, table);
         let (table_quoted, columns) = self.table_schema(database, table)?;
-        let path = self.partition_path(database, table);
+        let path = self.partition_path(database, table)?;
         let conn = open_partition(&path, false)?;
         let source = SqliteSnapshotSource::open(conn, &table_quoted, columns)?;
         Ok(Snapshot::new(Box::new(source)))
@@ -1245,6 +1270,91 @@ mod tests {
         let mut engine = SqliteEngine::open(tmp.0.join("data")).expect("reopen");
         let (_, cols) = engine.table_schema("d", "DEFCOLS").expect("schema");
         assert_eq!(cols[1].default_sql.as_deref(), Some("'none'"));
+    }
+
+    /// B13.5 (Option A percent-encoding): quoted identifiers are valid
+    /// storage names end-to-end — create → insert → select → reopen →
+    /// drop over a name with a space, a keyword, and quote characters,
+    /// with the on-disk directory carrying the encoded form and legacy
+    /// charset names staying identity-encoded.
+    #[test]
+    fn quoted_names_create_insert_select_reopen_drop_end_to_end() {
+        let tmp = TempDir::new("quoted");
+        let root = tmp.0.join("data");
+        {
+            let mut engine = SqliteEngine::open(&root).expect("open");
+            engine
+                .create_table(
+                    "my db",
+                    "my table",
+                    &schema(&[("select", "TEXT"), ("order", "INT")]),
+                )
+                .expect("create with quoted spellings");
+            // The directory carries the encoded form; the space escapes.
+            assert!(
+                root.join("my%20db")
+                    .join("my%20table")
+                    .join(PARTITION_FILE)
+                    .is_file()
+            );
+            engine
+                .insert_batch(
+                    "my db",
+                    "my table",
+                    &[
+                        InputRow {
+                            rowid: None,
+                            values: vec![Value::Text("a".into()), Value::Integer(1)],
+                        },
+                        InputRow {
+                            rowid: None,
+                            values: vec![Value::Text("b".into()), Value::Integer(2)],
+                        },
+                    ],
+                )
+                .expect("insert via quoted names");
+            // Passthrough resolves quoted identifiers through the logical-name view
+            // (which projects rowid explicitly, so `SELECT *` carries it).
+            let result = engine
+                .query_sql("my db", "SELECT * FROM \"my table\" WHERE \"order\" > 1")
+                .expect("query with quoted identifiers");
+            assert_eq!(
+                result.rows,
+                vec![vec![
+                    Value::Integer(2),
+                    Value::Text("b".into()),
+                    Value::Integer(2)
+                ]]
+            );
+            // Keyword-ish and quote-carrying table names too.
+            engine
+                .create_table("my db", "it's \"the\" [order]", &schema(&[("v", "INT")]))
+                .expect("quote-laden name");
+            assert!(
+                root.join("my%20db")
+                    .join("it%27s%20%22the%22%20%5Border%5D")
+                    .is_dir()
+            );
+        } // engine dropped; only files remain.
+
+        // Reopen discovers the quoted-name tables from decoded directories.
+        let mut engine = SqliteEngine::open(&root).expect("reopen");
+        let mut scan = engine
+            .scan("my db", "my table", None)
+            .expect("scan after reopen");
+        assert_eq!(drain(scan.as_mut()).len(), 2);
+        let (_, cols) = engine
+            .table_schema("my db", "it's \"the\" [order]")
+            .expect("quote-laden schema after reopen");
+        assert_eq!(cols[0].name, "v");
+
+        // Drop removes the encoded directory; traversal still rejected.
+        engine.drop_table("my db", "my table").expect("drop");
+        assert!(!root.join("my%20db").join("my%20table").exists());
+        assert!(matches!(
+            engine.drop_table("my db", "../escape"),
+            Err(Error::InvalidName(_))
+        ));
     }
 
     /// Milestone 3.11 preview (B13): `last_insert_rowid` reads from the

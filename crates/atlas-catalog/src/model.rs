@@ -264,18 +264,14 @@ impl ColumnDef {
 }
 
 fn validate_name(name: &str) -> Result<()> {
-    if name.trim().is_empty() {
-        return Err(Error::InvalidName(name.to_owned()));
-    }
-
-    // Batch B6 is intentionally conservative: accept ASCII identifiers
-    // (reject whitespace and control chars) and leave full SQLite name
-    // semantics (quoting, reserved words) to SQL parsing layers.
-    if name.chars().any(|c| c.is_whitespace() || c.is_control()) {
-        return Err(Error::InvalidName(name.to_owned()));
-    }
-
-    Ok(())
+    // B13.5: the catalog is a *projection* of engine truth (ADR-0009 §2),
+    // so its name policy mirrors the engine's logical-name policy exactly
+    // — anything the engine can hold, the projection must be able to hold
+    // (percent-encoding made path safety the encoder's job, B13 ruling
+    // Option A). One shared validator via `atlas_storage` keeps catalog
+    // ⊆ engine in lockstep; B6's conservative ASCII charset existed for
+    // path safety and migrated with it.
+    atlas_storage::validate_logical_name(name).map_err(|_| Error::InvalidName(name.to_owned()))
 }
 
 #[cfg(test)]
